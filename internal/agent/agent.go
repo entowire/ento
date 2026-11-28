@@ -1034,7 +1034,7 @@ func doJSON(c *http.Client, req *http.Request, out any) error {
 		_ = json.NewDecoder(resp.Body).Decode(&e)
 		return httpError{code: resp.StatusCode, msg: e.Error, failing: e.PostureFailing}
 	}
-	if out == nil {
+	if out == nil || resp.StatusCode == http.StatusNoContent { // 204: no body, out stays as it was
 		return nil
 	}
 	return json.NewDecoder(resp.Body).Decode(out)

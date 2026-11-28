@@ -30,9 +30,9 @@ func (f *fakeSessionOps) startLogin(context.Context, bool) (string, string, func
 	}, nil
 }
 
-func (f *fakeSessionOps) logout(context.Context) (bool, error) {
+func (f *fakeSessionOps) logout(context.Context) (LogoutResult, error) {
 	f.logouts++
-	return true, nil
+	return LogoutResult{Delivered: true}, nil
 }
 
 // exchange runs one request through a session server and returns the replies the client got.

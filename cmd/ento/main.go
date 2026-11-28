@@ -1276,17 +1276,21 @@ func agentCmd(ctx context.Context, args []string) error {
 		if err := useNetwork(cfg, *network); err != nil {
 			return err
 		}
-		var delivered bool
+		var res agent.LogoutResult
 		var err error
 		if personChannel(cfg.StateDir) {
-			delivered, err = agent.LogoutViaAgent(ctx)
+			res, err = agent.LogoutViaAgent(ctx)
 		} else {
-			delivered, err = agent.Logout(ctx, *cfg, *timeout)
+			res, err = agent.Logout(ctx, *cfg, *timeout)
 		}
 		switch {
 		case err != nil:
 			return err
-		case delivered:
+		case res.NothingOpen:
+			fmt.Println("nobody was signed in on this device: nothing changed (the machine's rights stay)")
+		case res.Unknown:
+			fmt.Println("the control plane was told to sign out (it is older than ento 0.63.2 and does not say whether anyone was signed in); `ento status` shows the session")
+		case res.Delivered:
 			fmt.Println("signed out: the person's rights on this device ended (the machine's stay)")
 		default:
 			fmt.Println("the control plane could not be reached: the agent signs out when it can")

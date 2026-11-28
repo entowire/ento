@@ -469,7 +469,8 @@ func Logout(stateDir, domain string) (_ bool, err error) {
 		return false, err
 	}
 	setLogin("")
-	return agent.Logout(context.Background(), cfg(stateDir, ""), 10*time.Second)
+	res, err := agent.Logout(context.Background(), cfg(stateDir, ""), 10*time.Second)
+	return res.Delivered, err
 }
 
 // LoginState is "" (none), "waiting", "done: <message>" or "failed: <error>".

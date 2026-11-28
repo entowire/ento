@@ -32,7 +32,8 @@ type SessionRequest struct {
 // SessionReply is one line of the agent's answer. Event says which: "status" (the session as the
 // agent knows it), "link" (a sign-in started: open Link, the provider shows Code), "done" (signed
 // in as User; Approved: the person's groups approve devices), "logout" (Delivered: the control
-// plane was told; otherwise the agent tells it when it can) or "error" (Error says why).
+// plane was told, otherwise the agent tells it when it can; NothingOpen: nobody was signed in;
+// Unknown: the control plane does not say, before 0.63.2) or "error" (Error says why).
 type SessionReply struct {
 	Event         string `json:"event"`
 	User          string `json:"user,omitempty"`
@@ -44,6 +45,8 @@ type SessionReply struct {
 	Code          string `json:"code,omitempty"`
 	Approved      bool   `json:"approved,omitempty"`
 	Delivered     bool   `json:"delivered,omitempty"`
+	NothingOpen   bool   `json:"nothing_open,omitempty"`
+	Unknown       bool   `json:"unknown,omitempty"`
 	Error         string `json:"error,omitempty"`
 }
 
@@ -140,14 +143,14 @@ func LoginViaAgent(ctx context.Context, out io.Writer, showQR func(link string))
 }
 
 // LogoutViaAgent signs the person out through the running agent.
-func LogoutViaAgent(ctx context.Context) (delivered bool, err error) {
+func LogoutViaAgent(ctx context.Context) (res LogoutResult, err error) {
 	err = SessionDo(ctx, "logout", func(r SessionReply) error {
 		if r.Event == "logout" {
-			delivered = r.Delivered
+			res = LogoutResult{Delivered: r.Delivered, NothingOpen: r.NothingOpen, Unknown: r.Unknown}
 		}
 		return nil
 	})
-	return delivered, err
+	return res, err
 }
 
 // sessionOps is what the channel's requests do; the agent's are sessionAgent's.
@@ -156,7 +159,7 @@ type sessionOps interface {
 	// startLogin starts a sign-in: the link to open, the code it shows, and how to wait for it.
 	// here: the person's side opens the link in a browser on this device.
 	startLogin(ctx context.Context, here bool) (link, code string, wait func(context.Context) (LoginResult, error), err error)
-	logout(ctx context.Context) (bool, error)
+	logout(ctx context.Context) (LogoutResult, error)
 }
 
 // sessionAgent answers the channel with the running agent's state and key.
@@ -178,7 +181,7 @@ func (s sessionAgent) startLogin(ctx context.Context, here bool) (string, string
 	return f.Link, f.UserCode, func(ctx context.Context) (LoginResult, error) { return f.Wait(ctx, nil) }, nil
 }
 
-func (s sessionAgent) logout(ctx context.Context) (bool, error) {
+func (s sessionAgent) logout(ctx context.Context) (LogoutResult, error) {
 	return Logout(ctx, s.cfg, 5*time.Second)
 }
 
@@ -229,12 +232,12 @@ func (s *sessionServer) serve(ctx context.Context, conn net.Conn, who string, ma
 		reply(s.ops.status())
 	case "logout":
 		s.logf("person's channel: sign-out asked by %s", who)
-		delivered, err := s.ops.logout(ctx)
+		res, err := s.ops.logout(ctx)
 		if err != nil {
 			reply(SessionReply{Event: "error", Error: err.Error()})
 			return
 		}
-		reply(SessionReply{Event: "logout", Delivered: delivered})
+		reply(SessionReply{Event: "logout", Delivered: res.Delivered, NothingOpen: res.NothingOpen, Unknown: res.Unknown})
 	case "login":
 		s.login(ctx, who, req.Here, reply)
 	default:

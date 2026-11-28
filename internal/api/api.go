@@ -23,7 +23,8 @@ const (
 	PathDNSDomain = "/v1/admin/dns/domain"
 	// PathCheckIn: a device's check-in (CheckInRequest → CheckInResponse), signed with its key.
 	PathCheckIn = "/v1/checkin"
-	// PathLogout: the device's person signs out (LogoutRequest), signed with its key (0.27).
+	// PathLogout: the device's person signs out (LogoutRequest → LogoutResponse), signed with its
+	// key (0.27).
 	PathLogout = "/v1/logout"
 	// PathLeave: a membership admitted through a linked network leaves it (deleted), signed with its
 	// key (0.28).
@@ -1047,9 +1048,18 @@ type RotateRequest struct {
 }
 
 // LogoutRequest closes the device's person layer, if it is still the one opened at PersonSince
-// (RFC 3339; empty: whichever is open).
+// (RFC 3339; empty: whichever is open). A logout sent when the person asks names none; one the
+// agent delivers later names the layer open when it was asked, so it never closes one opened since.
 type LogoutRequest struct {
 	PersonSince string `json:"person_since,omitempty"`
+}
+
+// LogoutResponse says what a logout did (0.63.2; before, the control plane answered 204 with no
+// body, whatever it did). Closed: the person layer was open and is closed now. Otherwise nothing
+// was open, or (Open) another layer than the one named is open and stays.
+type LogoutResponse struct {
+	Closed bool `json:"closed"`
+	Open   bool `json:"open,omitempty"`
 }
 
 // CheckInResponse carries the token the next check-in presents; the device saves it first.

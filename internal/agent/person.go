@@ -178,14 +178,25 @@ func bootID() string {
 
 const logoutFile = "logout.pending"
 
+// LogoutResult is what a logout did. Delivered: the control plane was told now (otherwise the
+// running agent tells it when it can). NothingOpen: it was told, and no person layer was open.
+// Unknown: it was told, by a control plane older than 0.63.2, which does not say what it did.
+type LogoutResult struct {
+	Delivered   bool
+	NothingOpen bool
+	Unknown     bool
+}
+
 // Logout closes the person layer of the device (ento logout): it tells the control plane,
-// within timeout; if it cannot, the running agent tells it when it can. The person layer the agent
-// last announced is named, so a logout delivered late never closes a layer opened since.
-func Logout(ctx context.Context, cfg Config, timeout time.Duration) (delivered bool, err error) {
+// within timeout, to close whichever layer is open now (the person asks now: the layer the
+// agent last heard of may be an older one, after a sign-in it has not heard of yet). If it cannot,
+// the running agent tells it when it can, naming the layer the agent last announced, so a logout
+// delivered late never closes a layer opened since.
+func Logout(ctx context.Context, cfg Config, timeout time.Duration) (LogoutResult, error) {
 	cfg.defaults()
 	st, err := LoadState(cfg.StateDir)
 	if err != nil {
-		return false, err
+		return LogoutResult{}, err
 	}
 	since := ""
 	if r, ok := RunningAgent(cfg.StateDir); ok {
@@ -194,17 +205,24 @@ func Logout(ctx context.Context, cfg Config, timeout time.Duration) (delivered b
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	c := &AdminClient{Controls: st.Controls, Key: wgtypes.Key(st.PrivateKey), HTTP: &http.Client{Timeout: timeout}}
-	if err := c.Do(ctx, http.MethodPost, api.PathLogout, api.LogoutRequest{PersonSince: since}, nil); err == nil {
+	var resp *api.LogoutResponse
+	if err := c.Do(ctx, http.MethodPost, api.PathLogout, api.LogoutRequest{}, &resp); err == nil {
 		_ = os.Remove(filepath.Join(cfg.StateDir, logoutFile))
-		return true, nil
+		switch {
+		case resp == nil: // 204, no body: a control plane before 0.63.2
+			return LogoutResult{Delivered: true, Unknown: true}, nil
+		case !resp.Closed:
+			return LogoutResult{Delivered: true, NothingOpen: true}, nil
+		}
+		return LogoutResult{Delivered: true}, nil
 	} else if HTTPStatus(err) == http.StatusNotFound || HTTPStatus(err) == http.StatusMethodNotAllowed {
-		return false, errors.New("the control plane has no person layers (older than ento 0.27)")
+		return LogoutResult{}, errors.New("the control plane has no person layers (older than ento 0.27)")
 	}
 	tmp := filepath.Join(cfg.StateDir, logoutFile+".tmp")
 	if err := os.WriteFile(tmp, []byte(since+"\n"), 0o600); err != nil {
-		return false, err
+		return LogoutResult{}, err
 	}
-	return false, os.Rename(tmp, filepath.Join(cfg.StateDir, logoutFile))
+	return LogoutResult{}, os.Rename(tmp, filepath.Join(cfg.StateDir, logoutFile))
 }
 
 // sendPendingLogout delivers a logout that could not be delivered when it was asked for.
@@ -215,10 +233,15 @@ func (a *runner) sendPendingLogout(ctx context.Context) {
 		return
 	}
 	c := &AdminClient{Controls: a.controls(), Key: a.key(), HTTP: a.env.http}
-	err = c.Do(ctx, http.MethodPost, api.PathLogout, api.LogoutRequest{PersonSince: strings.TrimSpace(string(b))}, nil)
+	var resp *api.LogoutResponse
+	err = c.Do(ctx, http.MethodPost, api.PathLogout, api.LogoutRequest{PersonSince: strings.TrimSpace(string(b))}, &resp)
 	if err == nil || HTTPStatus(err) == http.StatusNotFound || HTTPStatus(err) == http.StatusBadRequest {
 		_ = os.Remove(path)
-		if err == nil {
+		switch {
+		case err != nil:
+		case resp != nil && resp.Open:
+			a.cfg.Logf("person layer: the logout asked for while the control plane could not be reached is delivered; the person signed in again since, and that session stays")
+		default:
 			a.cfg.Logf("person layer: the logout asked for while the control plane could not be reached is delivered")
 		}
 	}

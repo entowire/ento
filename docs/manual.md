@@ -1700,7 +1700,14 @@ The person layer closes when:
   sessions are judged by when a control node last saw the device, as before;
 - **they sign out**: `ento logout` (also at the end of a desktop session, from PAM), or an
   administrator's Sign out (`ento admin signout ID`). Told to the control plane within 5 seconds,
-  or by the agent once it can reach it; a late logout never closes a session opened since;
+  or by the agent once it can reach it; a late logout never closes a session opened since. Told
+  at once, it closes whichever session is open, and the command says what happened: `signed out`,
+  `nobody was signed in on this device`, or that the control plane could not be reached and the
+  agent signs out when it can (`ento status` shows the session as the agent last heard of it).
+  Before 0.63.2 a logout named the session the agent had last heard of; after another sign-in it
+  had not heard of yet, the control plane kept the newer one open and the command said `signed
+  out` all the same. A control plane before 0.63.2 does not say what it did, and the command
+  says so;
 - **the device starts again**: check-ins carry its boot ID (Linux, Android, macOS; Windows since
   0.32.3, the kernel's boot time without the clock's corrections), and a new one closes the layer, so
   a crash or a flat battery leaves nothing open. On Windows a shutdown with fast startup resumes the

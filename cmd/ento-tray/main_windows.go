@@ -455,11 +455,13 @@ func (t *tray) signOut() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		delivered, err := agent.LogoutViaAgent(ctx)
+		res, err := agent.LogoutViaAgent(ctx)
 		switch {
 		case err != nil:
 			t.say(balloon{title: "ento: not signed out", text: err.Error(), warn: true})
-		case delivered:
+		case res.NothingOpen:
+			t.say(balloon{title: "ento", text: "Nobody was signed in on this computer."})
+		case res.Delivered:
 			t.say(balloon{title: "ento", text: "Signed out: this computer keeps only what it may reach without you."})
 		default:
 			t.say(balloon{title: "ento", text: "The network could not be reached: the agent signs you out as soon as it can."})

@@ -376,7 +376,13 @@ if [[ -n "${E2E_PSQL:-}" && -z "${E2E_USERSPACE:-}" ]]; then # the kernel's tabl
   for _ in $(seq 1 20); do opens a "$addr_b" 8081 || break; sleep 1; done
   if opens a "$addr_b" 8081; then fail "A still opens its person's port after logout"; fi
   opens a "$addr_b" 8080 || fail "A lost its machine's port at logout"
-  [[ "$(agent a agent logout --state-dir "$work/state-a")" == "signed out"* ]] || fail "a second logout"
+  [[ "$(agent a agent logout --state-dir "$work/state-a")" == "nobody was signed in"* ]] || fail "a second logout did not say nobody was signed in"
+  # Signed in again where the agent has not heard of it (no new version: its map names the closed
+  # layer): a logout the person asks for now closes the open one all the same (0.63.2; before, it
+  # named the old layer, changed nothing and said "signed out").
+  $E2E_PSQL -qc "UPDATE ento_peers SET person_active = true, person_since = now(), person_activity_at = now() WHERE address = '$addr_a'" >/dev/null
+  [[ "$(agent a agent logout --state-dir "$work/state-a")" == "signed out"* ]] || fail "logout after a sign-in the agent had not heard of"
+  [[ "$($E2E_PSQL -tAc "SELECT person_active FROM ento_peers WHERE address = '$addr_a'")" == "f" ]] || fail "logout did not close a layer the agent had not heard of"
   agent a admin disallow "$(policy_id operators servers)" >/dev/null
   agent a admin policy "$pol" --ports all >/dev/null
   $E2E_PSQL -qc "UPDATE ento_peers SET user_id = '', user_login = '', user_name = '', login_at = NULL, person_approved = false,

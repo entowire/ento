@@ -391,20 +391,30 @@ func TestSSOSessions(t *testing.T) {
 		t.Fatal("an idle person layer stayed open")
 	}
 
-	// Signing out: a logout for a layer opened earlier changes nothing; for the open one, it closes.
+	// Signing out: a logout for a layer opened earlier changes nothing and says another is open;
+	// for the open one, it closes and says so; a second finds nothing open.
 	open(time.Now(), time.Now())
 	stale := ago(time.Hour).UTC().Format(time.RFC3339Nano)
-	if code := laptop.do(t, "POST", api.PathLogout, api.LogoutRequest{PersonSince: stale}, nil); code != http.StatusNoContent || !netmap().Self.PersonActive {
-		t.Fatalf("a stale logout: HTTP %d", code)
+	var lr api.LogoutResponse
+	if code := laptop.do(t, "POST", api.PathLogout, api.LogoutRequest{PersonSince: stale}, &lr); code != http.StatusOK || lr.Closed || !lr.Open || !netmap().Self.PersonActive {
+		t.Fatalf("a stale logout: HTTP %d, %+v", code, lr)
 	}
-	if code := laptop.do(t, "POST", api.PathLogout, api.LogoutRequest{PersonSince: netmap().Self.PersonSince}, nil); code != http.StatusNoContent {
-		t.Fatalf("logout: HTTP %d", code)
+	lr = api.LogoutResponse{}
+	if code := laptop.do(t, "POST", api.PathLogout, api.LogoutRequest{PersonSince: netmap().Self.PersonSince}, &lr); code != http.StatusOK || !lr.Closed {
+		t.Fatalf("logout: HTTP %d, %+v", code, lr)
 	}
 	if nm := netmap(); nm.Self.PersonActive || !nm.Self.Approved {
 		t.Fatalf("after logout: %+v", nm.Self)
 	}
-	if code := laptop.do(t, "POST", api.PathLogout, api.LogoutRequest{}, nil); code != http.StatusNoContent {
-		t.Fatalf("a second logout: HTTP %d", code)
+	lr = api.LogoutResponse{}
+	if code := laptop.do(t, "POST", api.PathLogout, api.LogoutRequest{}, &lr); code != http.StatusOK || lr.Closed || lr.Open {
+		t.Fatalf("a second logout: HTTP %d, %+v", code, lr)
+	}
+	// Whichever layer is open (no PersonSince, as ento logout sends it now) closes.
+	open(time.Now(), time.Now())
+	lr = api.LogoutResponse{}
+	if code := laptop.do(t, "POST", api.PathLogout, api.LogoutRequest{}, &lr); code != http.StatusOK || !lr.Closed || netmap().Self.PersonActive {
+		t.Fatalf("a logout naming no layer: HTTP %d, %+v", code, lr)
 	}
 
 	// Its agent still asks for the credential of a link only the person's groups may join: refused,

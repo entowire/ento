@@ -89,7 +89,7 @@ func (s *Server) closePerson(ctx context.Context, p store.Peer, since time.Time,
 }
 
 // handleLogout: the device's person signed out (ento agent logout). Idempotent: nothing open,
-// another session open since, or no person at all answer as well.
+// another session open since, or no person at all answer as well, and the answer says which.
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, self store.Peer) {
 	var req api.LogoutRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req); err != nil {
@@ -105,8 +105,16 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, self store
 		}
 		since = t
 	}
-	s.closePerson(r.Context(), self, since, "logout")
-	w.WriteHeader(http.StatusNoContent)
+	closed := s.closePerson(r.Context(), self, since, "logout")
+	resp := api.LogoutResponse{Closed: closed}
+	if !closed {
+		if p, err := s.peerByID(r.Context(), self.ID); err == nil && p.Person.Active && p.User != "" {
+			resp.Open = true
+			s.cfg.Logf("logout of peer %d %s names the person layer opened at %s; the one open since %s stays", self.ID,
+				self.Hostname, since.UTC().Format(time.RFC3339Nano), p.Person.Since.UTC().Format(time.RFC3339Nano))
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // personCheckIn applies what a check-in says about the person layer: a new boot closes it; the
