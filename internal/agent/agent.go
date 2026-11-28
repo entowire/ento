@@ -429,6 +429,11 @@ type runner struct {
 	pskTryAt   time.Time
 	pskApplied wgtypes.Key
 	pskSetAt   time.Time
+	// keptmap.go: keptFrom is when the kept map applied at start came (zero: a control node's map
+	// is applied), held that the machine restarted since, so the person's traffic is held back.
+	keptFrom   time.Time
+	held       bool
+	keepFailed bool
 	// clockOffset: the control nodes' clock less the device's, from the last map (pair keys switch
 	// by theirs); pairTimer re-applies the map when a pair's next key is due.
 	plainNoted  bool // plain.go: said once that this device cannot carry its plain peers
@@ -520,7 +525,11 @@ func (a *runner) announce() {
 	if a.last.DNS != nil && a.resolver != nil {
 		r.DNSDomain, r.Resolver = a.last.DNS.Domain, a.resolver.addr.String()
 	}
-	r.PersonActive, r.PersonSince = a.last.Self.PersonActive, a.last.Self.PersonSince
+	// Held (keptmap.go): the person's rights ended with the restart, as the control nodes will say.
+	r.PersonActive, r.PersonSince = a.last.Self.PersonActive && !a.held, a.last.Self.PersonSince
+	if !a.keptFrom.IsZero() {
+		r.MapKeptFrom = a.keptFrom.UTC().Format(time.RFC3339)
+	}
 	r.HardwareKey = a.hwNote
 	r.PresharedKey = a.pskNote()
 	if !a.st.KeyCreatedAt.IsZero() {
@@ -573,6 +582,7 @@ func (a *runner) reevaluate(ctx context.Context) {
 
 func (a *runner) loop(ctx context.Context) error {
 	backoff := time.Second
+	a.restoreMap()
 	for ctx.Err() == nil {
 		ctls := a.controls()
 		ctl := ctls[a.current%len(ctls)]
@@ -617,10 +627,14 @@ func (a *runner) loop(ctx context.Context) error {
 		if nm.Version != a.version {
 			a.cfg.Logf("network map v%d from %q: %d peers (approved: %v)", nm.Version, ctl.Name, len(nm.Peers), nm.Self.Approved)
 		}
+		a.heard()
 		if err := a.apply(nm); err != nil {
 			a.cfg.Logf("apply network map: %v", err)
 			sleepCtx(ctx, time.Second)
 			continue
+		}
+		if nm.Version != a.version || a.version == 0 {
+			a.keepMap(nm)
 		}
 		a.version = nm.Version
 		if a.cfg.Quiet && a.saveFn == nil {
@@ -757,6 +771,8 @@ func (a *runner) apply(nm api.NetMap) error {
 				a.noteExit(fmt.Sprintf("exit %s through %q left unused: this system cannot use exits yet (Linux and Android can)", o.Route, o.Via))
 			} else if other := takeAppExit(a); other != "" {
 				a.noteExit(fmt.Sprintf("exit %s through %q left unused: the phone uses %s's exit", o.Route, o.Via, other))
+			} else if a.held && !exitForMachine(nm, o) {
+				a.noteExit(fmt.Sprintf("exit %s through %q left unused until a control node answers: only the person may use it, and the machine restarted since", o.Route, o.Via))
 			} else {
 				exit = &o
 			}
@@ -844,6 +860,7 @@ func (a *runner) apply(nm api.NetMap) error {
 	case filter.person != nil:
 		r := *filter.person
 		r.exit = exit != nil && !exitForMachine(nm, *exit)
+		r.held = a.held // the kept map after a restart: the person's traffic is dropped, not counted
 		filter.countPerson(&r)
 	}
 	filterErr := a.ifc.SetFilter(filter)

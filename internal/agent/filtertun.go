@@ -29,13 +29,26 @@ func (t *filterTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 	n, err := t.Device.Read(bufs, sizes, offset)
 	t.interceptDNS(bufs, sizes, offset, n)
 	if f := t.filter.Load(); f != nil {
+		kept := 0
 		for i := 0; i < n; i++ {
 			p := bufs[i][offset : offset+sizes[i]]
-			t.flows.outbound(p)
 			if f.person != nil && f.person.counts(p, f.accept) {
+				if f.person.held { // the kept map after a restart (keptmap.go): not sent
+					continue
+				}
 				t.person.Add(uint64(len(p)))
 			}
+			t.flows.outbound(p)
+			if kept != i { // wireguard-go owns each buffer: move the bytes, not the buffers
+				copy(bufs[kept][offset:], p)
+				sizes[kept] = sizes[i]
+			}
+			kept++
 		}
+		if kept == 0 && n > 0 && err == nil {
+			return t.Read(bufs, sizes, offset) // everything was held back: wait for the next
+		}
+		n = kept
 	}
 	return n, err
 }

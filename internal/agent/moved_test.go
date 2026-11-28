@@ -44,11 +44,11 @@ func TestMovedEndpoints(t *testing.T) {
 }
 
 // TestMovedTimes: an agent no control node answered since its start looks for moved control nodes
-// within seconds (a phone's agent runs only while the person has it connected), one that had
+// at its first failed request (a phone's agent runs only while the person has it connected), one that had
 // answers after minutes.
 func TestMovedTimes(t *testing.T) {
 	t.Setenv("ENTO_MOVED_AFTER", "")
-	if after, interval := movedTimes(false); after != movedAtStart || interval != movedAtStartInterval || after > 30*time.Second {
+	if after, interval := movedTimes(false); after != 0 || interval != movedAtStartInterval {
 		t.Fatalf("since the start: %v, %v", after, interval)
 	}
 	if after, interval := movedTimes(true); after != movedAfter || interval != movedInterval {

@@ -304,15 +304,41 @@ this way: a forged record only sends the device's handshakes where nobody holds 
 key. Moving control nodes is then: start them at their new endpoints, publish the record again
 (`ento admin record` or `ento control record` prints it; its fingerprint covers the keys only, so
 it stays the same), and devices find them within about 15 minutes. An agent that no control node
-has answered since it started looks after 20 seconds, then every minute (0.63.3): a phone's agent
-runs only while it is connected, and nobody waits five minutes in front of a phone that reaches
-nothing. Each control node checks at its
+has answered since it started looks at its first request that fails (a phone's: 5 seconds after
+it connects), then every minute (0.63.3 waited 20 seconds more; 0.63.4), and a lookup without an
+answer (the phone's network not up yet) is tried again at the next failed request: a phone's agent
+runs only while it is connected, and nobody waits in front of a phone that reaches nothing. Each control node checks at its
 start and every hour that the record names it at its endpoint, and logs when it does not
 (`network record _ento.example.com names this node at ..., not ...`). In the Android app the
 record is looked up through the DNS servers of the phone's network, as when joining with words
 (IPv4 and IPv6 since 0.63.3: a mobile network may name only IPv6 servers).
 Not for linked networks: a device's membership in another network is renewed through its home
 network instead.
+
+### Without the control nodes (0.64)
+
+The devices talk to each other directly: while no control node answers, a running agent keeps
+its tunnels, its rules and the person signed in on it, as the last map said; what needs the control
+nodes stops (signing in, approvals, administration, new devices, key changes, linked networks'
+credentials). Each map an agent gets is kept in its state directory (`map.json`, readable by the
+agent alone, with the tunnels' preshared keys in it), and an agent that starts applies it at once,
+until a control node answers, if it is no older than 7 days: a device that restarts during an
+outage comes back with what it had (constitution 2.7). Before 0.64 it came back with its control
+nodes as its only peers. `ento status` then says `WARNING: no control node has answered since the
+agent started: it uses the network map it kept from TIME`.
+
+When only the agent restarted (an update, `ento down` and `ento up`), the person signed in stays
+signed in. When the machine restarted (another boot), their rights ended (see the person layer,
+below): the agent keeps the device's own and drops what only its person's would allow, in the
+kernel's table or its own WireGuard, until a control node answers; an exit only the person may use
+stays unused. The devices it reaches end that person's rights on it when they hear their control
+nodes; until then they would still let it in, so this is the one place where ento relies on the
+sending side holding back.
+
+There is no break-glass key that every device accepts (2026-11-28): a device that restarts
+during the outage would not know it, the ones still running need none, and it would be a key
+without a person that cannot be withdrawn while the control nodes are down. A spare admin device
+kept apart is in every map like any other, and reaches what its rules allow during an outage.
 
 ## Enroll the first administrator
 
@@ -1722,7 +1748,8 @@ The person layer closes when:
 - **the device starts again**: check-ins carry its boot ID (Linux, Android, macOS; Windows since
   0.32.3, the kernel's boot time without the clock's corrections), and a new one closes the layer, so
   a crash or a flat battery leaves nothing open. On Windows a shutdown with fast startup resumes the
-  kernel and is not a new boot; a restart is;
+  kernel and is not a new boot; a restart is. While no control node answers, the device itself
+  holds the person's traffic back after a restart (see Without the control nodes);
 - the identity provider withdraws them (below), or the device is suspended.
 
 It opens again with `ento login` (which waits for the browser; a sign-in across the device's

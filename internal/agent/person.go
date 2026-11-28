@@ -39,6 +39,7 @@ type personRules struct {
 	peers    map[netip.Addr]ports.Set // what the machine layer may open on each peer (absent: nothing)
 	routes   []routeRule              // in each network behind a gateway
 	exit     bool                     // an exit is in use that only the person may use
+	held     bool                     // the person's traffic is dropped, not counted (keptmap.go)
 }
 
 func (r *personRules) key() string {
@@ -53,7 +54,7 @@ func (r *personRules) key() string {
 		k = append(k, "n "+rr.network.String()+" "+setKey(rr.set))
 	}
 	slices.Sort(k)
-	return fmt.Sprintf("person all=%v exit=%v %s", r.all, r.exit, strings.Join(k, ";"))
+	return fmt.Sprintf("person all=%v exit=%v held=%v %s", r.all, r.exit, r.held, strings.Join(k, ";"))
 }
 
 // personRulesFrom reads a map's person rules (nil: the person layer is closed).

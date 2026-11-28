@@ -1357,6 +1357,9 @@ func agentCmd(ctx context.Context, args []string) error {
 		case r.LoginRequired:
 			fmt.Println("session:    ENDED - run `" + loginCommand + "` to reconnect")
 		}
+		if running && r.MapKeptFrom != "" {
+			fmt.Printf("WARNING:    no control node has answered since the agent started: it uses the network map it kept from %s (for up to 7 days)\n", localTime(r.MapKeptFrom))
+		}
 		if running && r.FilterFailed != "" {
 			fmt.Printf("WARNING:    the inbound filter could not be applied (%s): only the control nodes are peers until it can\n", r.FilterFailed)
 		}

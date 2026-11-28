@@ -10,9 +10,11 @@ package agent
 // device's handshakes to an address where nobody holds a control node's key, which whoever forges
 // its DNS answers could disrupt anyway.
 //
-// An agent that no control node has answered since it started (0.63.3) looks sooner, after
-// movedAtStart and then every movedAtStartInterval: a phone's agent runs only while the person has
-// it connected, and nobody waits five minutes in front of a phone that reaches nothing.
+// An agent that no control node has answered since it started looks at the first request that fails
+// (0.63.4; 0.63.3 waited 20 s more), then every movedAtStartInterval: a phone's agent runs only while
+// the person has it connected, and nobody waits in front of a phone that reaches nothing. A lookup
+// that fails (no DNS answer: the phone's network not up yet) is tried again at the next failed
+// request, not an interval later.
 
 import (
 	"context"
@@ -30,7 +32,7 @@ const (
 	movedAfter    = 5 * time.Minute  // without an answer from any control node
 	movedInterval = 10 * time.Minute // between lookups while that lasts
 
-	movedAtStart         = 20 * time.Second // the same, before any control node answered since the start
+	movedAtStart         = 0 // the same, before any control node answered since the start: at once
 	movedAtStartInterval = time.Minute
 )
 
@@ -92,11 +94,15 @@ func (a *runner) noteMapResult(ctx context.Context, ok bool) {
 	}
 	domain := a.recordDomain()
 	after, interval := movedTimes(a.version != 0) // a map arrived since the start
-	if domain == "" || now.Sub(a.unansweredSince) < after || now.Sub(a.movedLookup) < interval {
-		return
+	a.mu.Lock()
+	due := domain != "" && now.Sub(a.unansweredSince) >= after && now.Sub(a.movedLookup) >= interval
+	if due {
+		a.movedLookup = now
 	}
-	a.movedLookup = now
-	go a.findMoved(ctx, domain)
+	a.mu.Unlock()
+	if due {
+		go a.findMoved(ctx, domain)
+	}
 }
 
 // recordDomain is the domain whose network record names the control nodes ("": none known).
@@ -122,6 +128,9 @@ func (a *runner) findMoved(ctx context.Context, domain string) {
 	}
 	text, err := LookupRecord(ctx, domain, recordResolver())
 	if err != nil {
+		a.mu.Lock()
+		a.movedLookup = time.Time{} // no answer: again at the next failed request
+		a.mu.Unlock()
 		note(fmt.Sprintf("no control node answers; %v", err))
 		return
 	}

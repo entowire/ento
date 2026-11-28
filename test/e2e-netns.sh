@@ -45,6 +45,7 @@ cleanup() {
   sudo ip addr del 10.200.0.9/32 dev lo 2>/dev/null
   [[ -n "${nf_log_all_netns:-}" ]] && sudo sysctl -qw "net.netfilter.nf_log_all_netns=$nf_log_all_netns"
   [[ -n "${moved_rule:-}" ]] && sudo iptables -D INPUT -d 10.200.0.1 -p udp --dport 51821 -j DROP 2>/dev/null
+  [[ -n "${kept_rule:-}" ]] && sudo iptables -D INPUT -d 10.200.0.1 -p udp --dport 51821 -j DROP 2>/dev/null
   sudo iptables -D FORWARD -s 10.200.0.0/16 -d 10.200.0.0/16 -j ACCEPT 2>/dev/null
   sudo iptables -D FORWARD -s 10.200.2.0/24 -d 10.200.3.0/24 -p udp -j DROP 2>/dev/null
   sudo iptables -D FORWARD -s 10.200.3.0/24 -d 10.200.2.0/24 -p udp -j DROP 2>/dev/null
@@ -383,6 +384,44 @@ if [[ -n "${E2E_PSQL:-}" && -z "${E2E_USERSPACE:-}" ]]; then # the kernel's tabl
   $E2E_PSQL -qc "UPDATE ento_peers SET person_active = true, person_since = now(), person_activity_at = now() WHERE address = '$addr_a'" >/dev/null
   [[ "$(agent a agent logout --state-dir "$work/state-a")" == "signed out"* ]] || fail "logout after a sign-in the agent had not heard of"
   [[ "$($E2E_PSQL -tAc "SELECT person_active FROM ento_peers WHERE address = '$addr_a'")" == "f" ]] || fail "logout did not close a layer the agent had not heard of"
+
+  step "kept map (constitution 2.7): with the control node unreachable, A starts again with the map it kept; after the machine restarted, without its person's traffic"
+  $E2E_PSQL -qc "UPDATE ento_peers SET person_active = true, person_since = now(), person_activity_at = now() WHERE address = '$addr_a'" \
+    -c "UPDATE ento_state SET version = version + 1 WHERE id = 1" -c "SELECT pg_notify('ento_changes', '')" >/dev/null
+  for _ in $(seq 1 20); do opens a "$addr_b" 8081 && break; sleep 1; done
+  opens a "$addr_b" 8081 || fail "A's person layer did not open again"
+  sudo test -f "$work/state-a/map.json" || fail "A keeps no map"
+  sudo iptables -I INPUT -d 10.200.0.1 -p udp --dport 51821 -j DROP # the control node unreachable
+  kept_rule=1
+  restart_a() {
+    agent a agent down --state-dir "$work/state-a" >/dev/null
+    sudo ip netns exec ento-a "$bin" agent run --state-dir "$work/state-a" "${userspace[@]}" >> "$work/agent-a.log" 2>&1 &
+    for _ in $(seq 1 20); do [[ "$(grep -c "network map kept from" "$work/agent-a.log")" -ge "$1" ]] && break; sleep 0.5; done
+    [[ "$(grep -c "network map kept from" "$work/agent-a.log")" -ge "$1" ]] || { tail -5 "$work/agent-a.log"; fail "A did not apply its kept map"; }
+  }
+  restart_a 1 # the agent alone: the person's rights stay
+  for _ in $(seq 1 20); do opens a "$addr_b" 8081 && break; sleep 1; done
+  opens a "$addr_b" 8080 || fail "kept map: A lost its machine's port"
+  opens a "$addr_b" 8081 || fail "kept map, the agent restarted: A lost its person's port"
+  [[ "$(agent a agent status --state-dir "$work/state-a")" == *"uses the network map it kept"* ]] || fail "status does not say the map is the kept one"
+  # The machine restarted: another boot in the kept map stands for it.
+  sudo python3 -c 'import json,sys; p=sys.argv[1]; k=json.load(open(p)); k["boot_id"]="another boot"; json.dump(k, open(p, "w"))' "$work/state-a/map.json"
+  restart_a 2
+  grep -q "the machine restarted since, so its person's rights are held back" "$work/agent-a.log" || fail "A did not say it holds its person's rights back"
+  for _ in $(seq 1 20); do opens a "$addr_b" 8080 && break; sleep 1; done
+  opens a "$addr_b" 8080 || fail "kept map after a restart: A lost its machine's port"
+  if opens a "$addr_b" 8081; then fail "kept map after a restart: A still sends its person's traffic"; fi
+  [[ "$(agent a agent status --state-dir "$work/state-a")" != *"session:    open"* ]] || fail "status shows the session open after a restart"
+  sudo iptables -D INPUT -d 10.200.0.1 -p udp --dport 51821 -j DROP
+  kept_rule=""
+  # The control node answers (its boot ID is A's own: the person's layer is still open there).
+  for _ in $(seq 1 60); do grep -q "its network map replaces the kept one" "$work/agent-a.log" && break; sleep 1; done
+  grep -q "its network map replaces the kept one" "$work/agent-a.log" || { tail -5 "$work/agent-a.log"; fail "A did not hear the control node again"; }
+  for _ in $(seq 1 20); do opens a "$addr_b" 8081 && break; sleep 1; done
+  opens a "$addr_b" 8081 || fail "A's person's port did not come back with the control node's map"
+  $E2E_PSQL -qc "UPDATE ento_peers SET person_active = false WHERE address = '$addr_a'" \
+    -c "UPDATE ento_state SET version = version + 1 WHERE id = 1" -c "SELECT pg_notify('ento_changes', '')" >/dev/null
+
   agent a admin disallow "$(policy_id operators servers)" >/dev/null
   agent a admin policy "$pol" --ports all >/dev/null
   $E2E_PSQL -qc "UPDATE ento_peers SET user_id = '', user_login = '', user_name = '', login_at = NULL, person_approved = false,

@@ -168,6 +168,9 @@ type Running struct {
 	// FilterFailed says why the inbound filter could not be applied (0.51): until it can, the
 	// device's only peers are its control nodes.
 	FilterFailed string `json:"filter_failed,omitempty"`
+	// MapKeptFrom (0.64): no control node has answered since the agent started, and it applies the
+	// map it kept, from then (RFC 3339; keptmap.go).
+	MapKeptFrom string `json:"map_kept_from,omitempty"`
 }
 
 const runningFile = "agent.json"

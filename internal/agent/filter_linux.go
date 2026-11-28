@@ -449,7 +449,8 @@ func portMatch(r ports.Rule) ([]expr.Any, bool) {
 //	              ip daddr <network> counter accept          (each network behind a gateway)
 //	              counter }                                  (only with an exit only the person may use)
 //
-// It accepts everything: it only counts. Its counters start over when the table is made again.
+// It accepts everything: it only counts (held, after a restart with the kept map: the counted rules
+// drop instead, keptmap.go). Its counters start over when the table is made again.
 const personChain = "person"
 
 func addPersonChain(c *nftables.Conn, t *nftables.Table, ifName string, f *inboundFilter, to func(netip.Prefix) []expr.Any) {
@@ -500,14 +501,19 @@ func addPersonChain(c *nftables.Conn, t *nftables.Table, ifName string, f *inbou
 	for _, rr := range r.routes {
 		machine(dst(rr.network), rr.set)
 	}
+	// Held (keptmap.go: the kept map after a restart): the person's traffic is dropped, not counted.
+	verdict := ok
+	if r.held {
+		verdict = &expr.Verdict{Kind: expr.VerdictDrop}
+	}
 	if r.overlay.IsValid() {
-		rule(append(dst(r.overlay), &expr.Counter{}, ok)...)
+		rule(append(dst(r.overlay), &expr.Counter{}, verdict)...)
 	}
 	for _, rr := range r.routes {
-		rule(append(dst(rr.network), &expr.Counter{}, ok)...)
+		rule(append(dst(rr.network), &expr.Counter{}, verdict)...)
 	}
 	if r.exit {
-		rule(&expr.Counter{})
+		rule(&expr.Counter{}, verdict)
 	}
 }
 

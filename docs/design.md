@@ -827,6 +827,16 @@ memberships, and runs on macOS, Windows and Android.
   overlay address; all of them are control peers in every agent's configuration.
 - Agents talk to one control node at a time and switch on failure. Data-plane traffic between peers
   does not depend on the control plane being up.
+- With every control node down, a running agent keeps its last map; one that starts applies the
+  map it kept on disk (0.64, constitution 2.7), at most 7 days old, until a control node answers. It
+  never sets the map version from it, so the first map a control node sends replaces it whatever
+  its version, and takes the control nodes from the state, which is newer where they moved since
+  (the network record's lookup writes the state, not the kept map). After the machine restarted (the kept map's boot ID is not the current one), the
+  person signed in lost their rights (2.3), which the other devices learn only from their control
+  nodes: until then the restarted device drops its person's traffic itself, with the rules it uses to
+  count that traffic (the person chain's counted rules drop; the userspace tunnel does not send
+  it). A device that never restarted needs nothing new. No key every device accepts: it would not
+  survive a restart either, and could not be withdrawn while the control nodes are down.
 - Changes are propagated between control nodes through the database (PostgreSQL `LISTEN/NOTIFY`,
   polling as a fallback).
 
