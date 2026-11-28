@@ -9,6 +9,10 @@ package agent
 // trusts. Keys and overlay addresses never change this way: a forged record can only send the
 // device's handshakes to an address where nobody holds a control node's key, which whoever forges
 // its DNS answers could disrupt anyway.
+//
+// An agent that no control node has answered since it started (0.63.3) looks sooner, after
+// movedAtStart and then every movedAtStartInterval: a phone's agent runs only while the person has
+// it connected, and nobody waits five minutes in front of a phone that reaches nothing.
 
 import (
 	"context"
@@ -25,13 +29,19 @@ import (
 const (
 	movedAfter    = 5 * time.Minute  // without an answer from any control node
 	movedInterval = 10 * time.Minute // between lookups while that lasts
+
+	movedAtStart         = 20 * time.Second // the same, before any control node answered since the start
+	movedAtStartInterval = time.Minute
 )
 
-// movedTimes returns movedAfter and movedInterval, or both ENTO_MOVED_AFTER (a duration, for
-// tests).
-func movedTimes() (after, interval time.Duration) {
+// movedTimes returns movedAfter and movedInterval (movedAtStart and movedAtStartInterval when no
+// control node answered since the start), or both ENTO_MOVED_AFTER (a duration, for tests).
+func movedTimes(answered bool) (after, interval time.Duration) {
 	if d, err := time.ParseDuration(os.Getenv("ENTO_MOVED_AFTER")); err == nil && d > 0 {
 		return d, d
+	}
+	if !answered {
+		return movedAtStart, movedAtStartInterval
 	}
 	return movedAfter, movedInterval
 }
@@ -81,7 +91,7 @@ func (a *runner) noteMapResult(ctx context.Context, ok bool) {
 		a.unansweredSince = now
 	}
 	domain := a.recordDomain()
-	after, interval := movedTimes()
+	after, interval := movedTimes(a.version != 0) // a map arrived since the start
 	if domain == "" || now.Sub(a.unansweredSince) < after || now.Sub(a.movedLookup) < interval {
 		return
 	}

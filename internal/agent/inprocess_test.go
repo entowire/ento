@@ -1,9 +1,13 @@
 package agent
 
 import (
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"entowire.com/ento/internal/api"
 )
 
 // TestLeaveFirstInProcess: on a phone every network can be left (0.61). Leaving the first moves the
@@ -109,5 +113,47 @@ func TestAppExitOneAtATime(t *testing.T) {
 	appExit.Store(nil)
 	if o := takeAppExit(&runner{ifc: &userTunnel{}}); o != "" || appExit.Load() != nil {
 		t.Fatal("an exit held outside an app's VPN")
+	}
+}
+
+// TestPhoneResolverBeforeFirstMap: on a phone the resolver answers from the start, before any
+// control node answered (0.63.3): the app creates its VPN at once with the last session's DNS
+// server, and the phone resolved no name at all while the control nodes were out of reach. The
+// first map decides again: without DNS of its own the network needs none, and it stops.
+func TestPhoneResolverBeforeFirstMap(t *testing.T) {
+	old := upstreamDNS.Load()
+	defer upstreamDNS.Store(old)
+	SetUpstreamDNS([]string{"192.0.2.53"})
+	st := State{Address: netip.MustParseAddr("100.64.1.2"), Network: netip.MustParsePrefix("100.64.0.0/16")}
+	a := &runner{cfg: Config{Logf: t.Logf}, ifc: &userTunnel{noOS: true, tun: newFilterTUN(nil)}, st: st}
+	a.syncResolver(api.NetMap{}, nil) // the map startRunner applies: no version yet
+	if a.resolver == nil {
+		t.Fatal("no resolver before the first map")
+	}
+	if c := a.resolver.conf.Load(); len(c.upstream) != 1 || c.upstream[0] != "192.0.2.53:53" {
+		t.Fatalf("upstream %v", c.upstream)
+	}
+	a.syncResolver(api.NetMap{Version: 1}, nil) // a map without DNS
+	if a.resolver != nil {
+		t.Fatal("resolver kept after a map without DNS")
+	}
+	// Elsewhere (the system's resolver) nothing runs before the first map.
+	SetUpstreamDNS(nil)
+	b := &runner{cfg: Config{Logf: t.Logf}, ifc: &userTunnel{noOS: true, tun: newFilterTUN(nil)}, st: st}
+	b.syncResolver(api.NetMap{}, nil)
+	if b.resolver != nil {
+		b.resolver.close()
+		t.Fatal("resolver without upstream servers")
+	}
+}
+
+// TestSetUpstreamDNS: IPv4 first, then IPv6 (a mobile network may have only IPv6 servers).
+func TestSetUpstreamDNS(t *testing.T) {
+	old := upstreamDNS.Load()
+	defer upstreamDNS.Store(old)
+	SetUpstreamDNS([]string{"2001:db8::53", " 192.0.2.1", "", "bogus", "0.0.0.0", "::ffff:192.0.2.2", "fe80::1%wlan0"})
+	got := strings.Join(upstream(), " ")
+	if want := "192.0.2.1:53 192.0.2.2:53 [2001:db8::53]:53 [fe80::1%wlan0]:53"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }

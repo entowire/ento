@@ -53,14 +53,21 @@ var upstreamDNS atomic.Pointer[[]string]
 
 // SetUpstreamDNS gives the agent running in this process (RunOnTUN) the DNS servers of the network
 // the phone uses beside the VPN: its resolver asks them for every name that is neither the
-// network's nor an exit's. The app gives them again when the phone changes networks.
+// network's nor an exit's. The app gives them again when the phone changes networks. IPv4 and IPv6
+// (0.63.3: a mobile network may name only IPv6 servers, and then nothing resolved), IPv4 first.
 func SetUpstreamDNS(servers []string) {
-	var out []string
+	var v4, v6 []string
 	for _, s := range servers {
-		if a, err := netip.ParseAddr(strings.TrimSpace(s)); err == nil && a.Is4() {
-			out = append(out, netip.AddrPortFrom(a, 53).String())
+		a, err := netip.ParseAddr(strings.TrimSpace(s))
+		switch {
+		case err != nil || a.IsUnspecified():
+		case a.Is4() || a.Is4In6():
+			v4 = append(v4, netip.AddrPortFrom(a.Unmap(), 53).String())
+		default:
+			v6 = append(v6, netip.AddrPortFrom(a, 53).String())
 		}
 	}
+	out := append(v4, v6...)
 	upstreamDNS.Store(&out)
 }
 
@@ -97,7 +104,11 @@ func (a *runner) syncResolver(nm api.NetMap, f *inboundFilter) {
 	if inPath {
 		conf.upstream = upstream()
 	}
-	want := resolverSupported(a.ifc) && (conf.domain != "" || len(conf.zones) > 0 || len(conf.fixed) > 0 || conf.exit.IsValid() || len(conf.clients) > 0)
+	// A phone's resolver also runs before the first map (0.63.3): the app creates its VPN with the
+	// DNS server of the last session at once, and every name the phone asks goes there; without the
+	// resolver none would resolve until a control node answered, which may take long (moved).
+	early := inPath && nm.Version == 0 && len(conf.upstream) > 0
+	want := resolverSupported(a.ifc) && (conf.domain != "" || len(conf.zones) > 0 || len(conf.fixed) > 0 || conf.exit.IsValid() || len(conf.clients) > 0 || early)
 	if a.resolver != nil && (!want || a.resolver.addr != a.st.Address) {
 		if inPath {
 			setTunDNS(a.ifc, netip.Addr{}, nil)

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"testing"
+	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
@@ -39,5 +40,22 @@ func TestMovedEndpoints(t *testing.T) {
 	}
 	if _, changes := movedEndpoints(got, rec); len(changes) != 0 {
 		t.Fatalf("second pass: %v", changes)
+	}
+}
+
+// TestMovedTimes: an agent no control node answered since its start looks for moved control nodes
+// within seconds (a phone's agent runs only while the person has it connected), one that had
+// answers after minutes.
+func TestMovedTimes(t *testing.T) {
+	t.Setenv("ENTO_MOVED_AFTER", "")
+	if after, interval := movedTimes(false); after != movedAtStart || interval != movedAtStartInterval || after > 30*time.Second {
+		t.Fatalf("since the start: %v, %v", after, interval)
+	}
+	if after, interval := movedTimes(true); after != movedAfter || interval != movedInterval {
+		t.Fatalf("after answers: %v, %v", after, interval)
+	}
+	t.Setenv("ENTO_MOVED_AFTER", "2s")
+	if after, interval := movedTimes(false); after != 2*time.Second || interval != 2*time.Second {
+		t.Fatalf("ENTO_MOVED_AFTER: %v, %v", after, interval)
 	}
 }

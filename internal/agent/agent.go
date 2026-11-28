@@ -598,7 +598,10 @@ func (a *runner) loop(ctx context.Context) error {
 			a.resolvePendingKey(false)
 			a.resolvePSK(false, ctl)
 			a.current++ // fail over to the next control node
-			time.Sleep(backoff)
+			// A stop must not wait out the backoff (an app's Disconnect waits for the agent).
+			if !sleepCtx(ctx, backoff) {
+				break
+			}
 			backoff = min(backoff*2, 30*time.Second)
 			continue
 		}
@@ -616,7 +619,7 @@ func (a *runner) loop(ctx context.Context) error {
 		}
 		if err := a.apply(nm); err != nil {
 			a.cfg.Logf("apply network map: %v", err)
-			time.Sleep(time.Second)
+			sleepCtx(ctx, time.Second)
 			continue
 		}
 		a.version = nm.Version
@@ -963,6 +966,18 @@ func sameControls(a, b []api.Control) bool {
 		}
 	}
 	return true
+}
+
+// sleepCtx sleeps for d or until ctx ends, and reports whether it slept the whole time.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
 }
 
 var httpClient = &http.Client{

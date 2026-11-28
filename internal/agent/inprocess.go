@@ -43,6 +43,7 @@ func RunOnTUN(ctx context.Context, cfg Config, t tunDevice, protect func(fd int)
 	cfg.defaults()
 	st, err := LoadState(cfg.StateDir)
 	if err != nil {
+		t.Close() // the interface is the agent's: left open, the VPN would stay up with nobody behind it
 		return err
 	}
 	mux := newMuxTUN(t)

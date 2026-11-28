@@ -27,18 +27,27 @@ import org.json.JSONObject;
  * A phone in several networks (0.60) has one VPN for all: every network's address and range, every
  * network's routes; the agent sends each packet to its network. Joining or leaving one creates the
  * VPN again with the networks then.
+ *
+ * Starting, stopping and creating the VPN again run one at a time (lock) and never on the main
+ * thread: stopping waits for the agent, which takes a moment, and Android ends an app whose main
+ * thread waits (a Disconnect seemed to crash it). Once stop is asked (wanted false) nothing creates
+ * the VPN again until a start is asked.
  */
 public class EntoVpnService extends VpnService implements SocketProtector {
     static final String START = "com.entowire.ento.START";
     static final String STOP = "com.entowire.ento.STOP";
 
-    private volatile boolean running;
+    // Whether the person wants the VPN (Connect, until Disconnect, a revoke or the service's end).
+    private volatile boolean wanted;
+    // Held while the VPN is created, created again or stopped.
+    private final Object lock = new Object();
     // The routes' networks (offices behind gateways) the VPN was created with: Android fixes a VPN's
     // routes when it is created, so it is created again when the agent wants others.
     private volatile java.util.List<String> routes = new java.util.ArrayList<>();
     // The VPN's DNS server, the agent's resolver ("" for none).
     private volatile String dns = "";
     private volatile boolean watching;
+    private volatile boolean polling;
     // The networks' addresses the VPN was created with ("address/bits" each, the first first).
     private volatile java.util.List<String> addresses = new java.util.ArrayList<>();
     // Whether routes and dns were taken from the last session of this enrollment (remembered): the
@@ -51,16 +60,35 @@ public class EntoVpnService extends VpnService implements SocketProtector {
         String action = intent == null ? START : intent.getAction();
         Logs.i("VPN service: " + (intent == null ? "restarted by Android" : STOP.equals(action) ? "stop asked" : "start asked"));
         if (STOP.equals(action)) {
-            running = false;
-            Mobile.stop();
-            stopSelf();
+            wanted = false;
+            new Thread(() -> {
+                synchronized (lock) {
+                    Mobile.stop();
+                }
+                stopSelfResult(startId); // unless Connect was tapped again meanwhile
+            }, "stop").start();
             return START_NOT_STICKY;
         }
-        new Thread(this::start).start();
+        wanted = true;
+        new Thread(() -> {
+            synchronized (lock) {
+                if (wanted && !agentRunning()) start();
+            }
+        }, "start").start();
         return START_STICKY;
     }
 
+    private boolean agentRunning() {
+        try {
+            return new JSONObject(Mobile.status(Agent.stateDir(this), "")).optBoolean("running");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Creates the VPN and starts the agent on it; the caller holds lock. */
     private void start() {
+        if (!wanted) return;
         try {
             String dir = Agent.stateDir(this);
             String net = Mobile.network(dir);
@@ -107,13 +135,20 @@ public class EntoVpnService extends VpnService implements SocketProtector {
                 pfd.close();
                 throw e;
             }
+            if (!wanted) { // Disconnect while it was being created
+                pfd.close();
+                return;
+            }
             Agent.reportPosture(this);
             giveUpstreamDns();
-            Mobile.start(dir, pfd.detachFd(), Agent.hostname(this), this); // the agent owns the interface now
+            Mobile.start(dir, pfd.detachFd(), Agent.hostname(this), this); // the agent owns the interface now, even refused
             Logs.i("VPN up: " + addresses + ", routes " + routes + (dns.isEmpty() ? "" : ", DNS " + dns));
-            if (!running) { // sign-in approvals for this phone's person, while the tunnel is up
-                running = true;
-                new Thread(() -> Approvals.poll(this, dir, () -> running), "approvals").start();
+            if (!polling) { // sign-in approvals for this phone's person, while the tunnel is up
+                polling = true;
+                new Thread(() -> {
+                    Approvals.poll(this, dir, () -> wanted);
+                    polling = false;
+                }, "approvals").start();
             }
             if (!watching) {
                 watching = true;
@@ -121,13 +156,14 @@ public class EntoVpnService extends VpnService implements SocketProtector {
             }
         } catch (Exception e) {
             Logs.w("start", e);
+            Mobile.stop();
             stopSelf();
         }
     }
 
     /** Creates the VPN again when the routes (or the exit) the agent wants change (checked every 3 s). */
     private void watchRoutes(String dir) {
-        while (running) {
+        while (wanted) {
             try {
                 Thread.sleep(3000);
                 giveUpstreamDns(); // the phone may have changed networks
@@ -141,8 +177,7 @@ public class EntoVpnService extends VpnService implements SocketProtector {
                 java.util.List<String> have = net.isEmpty() ? addresses : addressesOf(new JSONObject(net));
                 if (s.optBoolean("running") && !have.equals(addresses)) {
                     Logs.i("networks now " + have + ": creating the VPN again");
-                    Mobile.stop();
-                    start();
+                    again();
                     continue;
                 }
                 // Only once the network map arrived (a restarted agent knows no routes before it).
@@ -151,8 +186,7 @@ public class EntoVpnService extends VpnService implements SocketProtector {
                 routes = want;
                 dns = server;
                 remember(s.optString("address"));
-                Mobile.stop();
-                start();
+                again();
             } catch (InterruptedException e) {
                 return;
             } catch (Exception e) {
@@ -160,6 +194,15 @@ public class EntoVpnService extends VpnService implements SocketProtector {
             }
         }
         watching = false;
+    }
+
+    /** Creates the VPN again, unless stop was asked meanwhile. */
+    private void again() {
+        synchronized (lock) {
+            if (!wanted) return;
+            Mobile.stop();
+            start();
+        }
     }
 
     /** The networks' addresses Mobile.network names, "address/bits" each, the first first. */
@@ -177,13 +220,18 @@ public class EntoVpnService extends VpnService implements SocketProtector {
         return out;
     }
 
-    /** Loads the routes and DNS server the VPN last had for this enrollment (its address). */
+    /**
+     * Loads the routes and DNS server the VPN last had for this enrollment (its address), but for
+     * an exit's 0.0.0.0/0: until the agent has a map it has no exit, and the VPN would swallow all
+     * the phone's traffic (control nodes that do not answer kept a phone without internet). The
+     * exit's route comes with the map, and the VPN is created again with it.
+     */
     private void remembered(String address) {
         android.content.SharedPreferences p = getSharedPreferences("vpn", MODE_PRIVATE);
         if (!address.equals(p.getString("address", ""))) return;
         java.util.List<String> saved = new java.util.ArrayList<>();
         for (String r : p.getString("routes", "").split(",")) {
-            if (r.matches("[0-9.]+/[0-9]+")) saved.add(r);
+            if (r.matches("[0-9.]+/[0-9]+") && !r.endsWith("/0")) saved.add(r);
         }
         String server = p.getString("dns", "");
         routes = saved;
@@ -199,7 +247,7 @@ public class EntoVpnService extends VpnService implements SocketProtector {
     }
 
     /**
-     * Gives the agent the IPv4 DNS servers of the network the phone uses beside the VPN (a validated
+     * Gives the agent the DNS servers of the network the phone uses beside the VPN (a validated
      * one first): its resolver asks them for names that are neither the network's nor an exit's.
      */
     private void giveUpstreamDns() {
@@ -210,9 +258,9 @@ public class EntoVpnService extends VpnService implements SocketProtector {
             LinkProperties props = cm.getLinkProperties(net);
             if (caps == null || props == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
                     || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue;
-            StringBuilder sb = new StringBuilder();
+            StringBuilder sb = new StringBuilder(); // IPv4 and IPv6 (a mobile network may have only IPv6 servers)
             for (java.net.InetAddress a : props.getDnsServers()) {
-                if (a instanceof java.net.Inet4Address) sb.append(sb.length() > 0 ? "," : "").append(a.getHostAddress());
+                sb.append(sb.length() > 0 ? "," : "").append(a.getHostAddress());
             }
             if (sb.length() == 0) continue;
             if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) && best.isEmpty()) best = sb.toString();
@@ -241,16 +289,24 @@ public class EntoVpnService extends VpnService implements SocketProtector {
     @Override
     public void onRevoke() {
         Logs.i("VPN revoked (another VPN app, or the person in Android's settings)");
-        running = false;
-        Mobile.stop();
+        stopAgent();
         super.onRevoke();
     }
 
     @Override
     public void onDestroy() {
         Logs.i("VPN service destroyed");
-        running = false;
-        Mobile.stop();
+        stopAgent();
         super.onDestroy();
+    }
+
+    /** Stops the agent off the main thread (it waits for the agent to end). */
+    private void stopAgent() {
+        wanted = false;
+        new Thread(() -> {
+            synchronized (lock) {
+                Mobile.stop();
+            }
+        }, "stop").start();
     }
 }

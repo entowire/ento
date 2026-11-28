@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sys/unix"
 	"golang.zx2c4.com/wireguard/tun"
 
 	"entowire.com/ento/internal/agent"
@@ -203,6 +204,7 @@ func Start(stateDir string, fd int32, hostname string, p SocketProtector) (err e
 	mu.Lock()
 	defer mu.Unlock()
 	if cancel != nil {
+		unix.Close(int(fd)) // the agent owns it, even refused: left open, the VPN would stay up unread
 		return fmt.Errorf("already running")
 	}
 	t, _, err := tun.CreateUnmonitoredTUNFromFD(int(fd))
@@ -553,7 +555,7 @@ func SetExit(stateDir, domain, choice string) (err error) {
 }
 
 // SetUpstreamDNS gives the agent the DNS servers of the network the phone uses beside the VPN
-// (comma-separated IPv4 addresses): it asks them for every name that is neither the network's nor
+// (comma-separated IPv4 or IPv6 addresses): it asks them for every name that is neither the network's nor
 // an exit's. Given before Start and again when the phone changes networks.
 func SetUpstreamDNS(servers string) { agent.SetUpstreamDNS(strings.Split(servers, ",")) }
 

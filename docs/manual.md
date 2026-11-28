@@ -212,7 +212,14 @@ other platforms, bound with gomobile (`mobile/`, pinned in `go.mod`):
   when the agent wants others (an exit, a route, its resolver as DNS server). Since 0.30.5 it starts
   with the routes and DNS server of this enrollment's last session, so a connection no longer comes
   up, drops and comes up again a few seconds later; only the first one after enrolling, or a real
-  change, recreates the VPN;
+  change, recreates the VPN. Since 0.63.3 the agent's resolver answers from the start, before any
+  control node has answered (with control nodes out of reach, the phone could not resolve any name
+  until Disconnect), and an exit's 0.0.0.0/0 is never taken from the last session (until the map
+  names the exit, the VPN would swallow all the phone's traffic); it comes with the map;
+- starting, stopping and creating the VPN again run one at a time, off the main thread (0.63.3):
+  stopping waits for the agent, and a Disconnect that waited on the main thread (up to 30 s while
+  no control node answered: the agent's retry did not notice it was stopped) made Android end the
+  app as not responding. Nothing creates the VPN again once Disconnect is tapped;
 - battery (0.34): every packet wakes a phone's radio, which then stays on for seconds. Phones are
   quiet: their agent sends no WireGuard keepalives (other devices send one every 25 s to each
   peer), every other agent and the control nodes send them none either (the map marks phones,
@@ -296,10 +303,14 @@ endpoints it gives for the keys the device already trusts. Keys and overlay addr
 this way: a forged record only sends the device's handshakes where nobody holds a control node's
 key. Moving control nodes is then: start them at their new endpoints, publish the record again
 (`ento admin record` or `ento control record` prints it; its fingerprint covers the keys only, so
-it stays the same), and devices find them within about 15 minutes. Each control node checks at its
+it stays the same), and devices find them within about 15 minutes. An agent that no control node
+has answered since it started looks after 20 seconds, then every minute (0.63.3): a phone's agent
+runs only while it is connected, and nobody waits five minutes in front of a phone that reaches
+nothing. Each control node checks at its
 start and every hour that the record names it at its endpoint, and logs when it does not
 (`network record _ento.example.com names this node at ..., not ...`). In the Android app the
-record is looked up through the DNS servers of the phone's network, as when joining with words.
+record is looked up through the DNS servers of the phone's network, as when joining with words
+(IPv4 and IPv6 since 0.63.3: a mobile network may name only IPv6 servers).
 Not for linked networks: a device's membership in another network is renewed through its home
 network instead.
 
