@@ -116,7 +116,11 @@ func (a *runner) checkIns(ctx context.Context) {
 		a.mu.Lock()
 		req.FilterFailed = a.filterErr
 		req.HereGuard = a.hereGuard
+		req.RightsCheck = a.rightsCheck
 		a.mu.Unlock()
+		if len(req.RightsCheck) > 200 {
+			req.RightsCheck = req.RightsCheck[:200]
+		}
 		req.UpdateFailed = a.updateFailure()
 		if len(req.UpdateFailed) > 200 {
 			req.UpdateFailed = req.UpdateFailed[:200]

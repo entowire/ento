@@ -434,6 +434,9 @@ type runner struct {
 	keptFrom   time.Time
 	held       bool
 	keepFailed bool
+	// rightsCheck is where the device, deciding its peers' rights itself, differs from its map
+	// (rights.Check, 0.65; "": it agrees), for its check-ins.
+	rightsCheck string
 	// clockOffset: the control nodes' clock less the device's, from the last map (pair keys switch
 	// by theirs); pairTimer re-applies the map when a pair's next key is due.
 	plainNoted  bool // plain.go: said once that this device cannot carry its plain peers
@@ -635,6 +638,7 @@ func (a *runner) loop(ctx context.Context) error {
 		}
 		if nm.Version != a.version || a.version == 0 {
 			a.keepMap(nm)
+			a.checkRights(nm)
 		}
 		a.version = nm.Version
 		if a.cfg.Quiet && a.saveFn == nil {

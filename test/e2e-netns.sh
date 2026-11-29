@@ -295,7 +295,7 @@ if [[ -n "${E2E_PSQL:-}" ]]; then
     agent a agent approve --state-dir "$work/state-a" --user tester --service sudo --timeout "$2" > "$out" 2>&1 & local pid=$!
     for _ in $(seq 1 40); do grep -q 'pick [0-9]' "$out" && break; sleep 0.25; done
     local n id
-    n="$(grep -o 'pick [0-9]*' "$out" | awk '{print $2}')"
+    n="$(grep -o 'pick [0-9]*' "$out" | awk '{print $2}' || true)"
     [[ -n "$n" ]] || { cat "$out"; fail "approve printed no number"; }
     if [[ "$1" != 2 ]]; then
       id="$(agent b agent approvals --state-dir "$work/state-b" | awk 'NR == 1 {print $1}')"
@@ -751,5 +751,9 @@ for _ in $(seq 1 30); do sudo ip netns exec ento-b curl -sf -o /dev/null --max-t
 sudo ip netns exec ento-b curl -sf -o /dev/null --max-time 3 "http://$ctl_addr/v1/netmap" || { sudo ip netns exec ento-b wg show; fail "B does not reach the control node at its new endpoint"; }
 sudo python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); sys.exit(0 if s["controls"][0]["endpoint"] == "10.200.0.9:51821" else 1)' "$work/state-b/state.json" ||
   fail "B's state does not keep the new endpoint"
+
+# The devices decided their peers' rights themselves from every map (rights.Check, 0.65) and agreed.
+if grep -h "rights decided here differ" "$work"/agent-*.log; then fail "an agent decided its peers' rights otherwise"; fi
+if grep "rights decided on" "$work/control.log"; then fail "the control node heard of rights decided otherwise"; fi
 
 printf '\nPASS\n'

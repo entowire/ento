@@ -340,6 +340,17 @@ during the outage would not know it, the ones still running need none, and it wo
 without a person that cannot be withdrawn while the control nodes are down. A spare admin device
 kept apart is in every map like any other, and reaches what its rules allow during an outage.
 
+### Rights decided on the device (0.65)
+
+Each map also says what its peers' rights were decided from: the device's groups, its peers'
+groups and the rules that name it. The agent decides them itself, with the control nodes' own code,
+and compares: where it differs, its log says `rights decided here differ from the network map vN:
+...` (once, when it changes; `... agree with the network map vN again` when it ends), its check-ins
+say it, and the control node's log says `rights decided on DEVICE differ from its map: ...`. It
+changes nothing the device does; it is the first step towards rights that the network's
+co-signers sign and devices check themselves (constitution 8.3). A device thereby learns the groups
+of the devices in its map and the rules that name it.
+
 ## Enroll the first administrator
 
 The first token is created directly in the database:

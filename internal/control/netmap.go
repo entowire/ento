@@ -27,6 +27,9 @@ func apiControls(nodes []store.ControlNode) []api.Control {
 	return out
 }
 
+// mapBuilt, when set (by the tests), sees every map buildNetMap makes.
+var mapBuilt func(self store.Peer, nm api.NetMap)
+
 // buildNetMap computes what self may see. Unapproved peers only get the control nodes.
 func buildNetMap(ctx context.Context, st store.Store, space ipam.Space, self store.Peer, version int64, noGateways []string) (api.NetMap, error) {
 	self = withIsolation(self)
@@ -99,10 +102,55 @@ func buildNetMap(ctx context.Context, st store.Store, space ipam.Space, self sto
 		addMachineAccess(&nm, self.MachineOnly(), peers, routes, policies, ps)
 	}
 	nm.Filter = true
+	addRights(&nm, self, peers, policies, ps)
 	if err := addPairKeys(ctx, st, &nm, self, peers, time.Now()); err != nil {
 		return api.NetMap{}, err
 	}
+	if mapBuilt != nil {
+		mapBuilt(self, nm)
+	}
 	return nm, nil
+}
+
+// addRights says what self's peers' rights were decided from (api.MapRights), for the device to
+// decide them itself (rights.Check, 0.65): self, each peer in its map, the rules that name self (or
+// its machine layer alone), and the posture checks each passes among those the rules name.
+func addRights(nm *api.NetMap, self store.Peer, peers []store.Peer, policies []store.Policy, ps *postureState) {
+	machine := self.MachineOnly()
+	var checks []string
+	r := &api.MapRights{Peers: map[string]api.RightsDevice{}}
+	for _, pol := range policies {
+		names := func(p store.Peer) bool { return inGroup(p, pol.Source) || inGroup(p, pol.Destination) }
+		if !names(self) && !names(machine) {
+			continue
+		}
+		r.Rules = append(r.Rules, api.RightsRule{Source: pol.Source, Destination: pol.Destination, Posture: pol.Posture,
+			OneWay: pol.OneWay, Ports: pol.Ports})
+		checks = append(checks, pol.Posture...)
+	}
+	slices.Sort(checks)
+	checks = slices.Compact(checks)
+	of := func(p store.Peer) api.RightsDevice {
+		d := api.RightsDevice{Groups: p.Groups, PersonOn: personOn(p)}
+		for _, c := range checks {
+			if ps.passes(p, []string{c}) {
+				d.Passes = append(d.Passes, c)
+			}
+		}
+		return d
+	}
+	r.Self = of(self)
+	r.Self.MachineGroups, r.Self.MachineApproved = machine.Groups, machine.Approved
+	byKey := make(map[string]store.Peer, len(peers))
+	for _, p := range peers {
+		byKey[p.PublicKey.String()] = p
+	}
+	for _, e := range nm.Peers {
+		if p, ok := byKey[e.PublicKey]; ok {
+			r.Peers[e.PublicKey] = of(withIsolation(p))
+		}
+	}
+	nm.Rights = r
 }
 
 // carrier is the gateway that carries plain peer p (Constitution 6), if it can: approved, not

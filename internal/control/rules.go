@@ -8,60 +8,23 @@ import (
 	"strings"
 	"time"
 
+	"entowire.com/ento/internal/rights"
 	"entowire.com/ento/internal/store"
 )
 
-// everyone signed in, nobody signed in, or anyone (signed in or not), on a device group or any
-// device. It is kept in a policy's Source as one string:
-//
-//	engineers on device:laptops   engineers signed in on a device of laptops
-//	*signed-in on device:servers  anyone signed in, on a device of servers
-//	device:servers                anyone or nobody, on a device of servers (as before 0.53)
-//	engineers                     engineers signed in, on any device (as before 0.53)
-//
-// so that a control node older than 0.53 matches no device with a new one: it lets less through,
-// never more. Names with "*" are no group's (people groups are lowercase letters, digits, - _ / :).
 const (
-	// WhoAnyone: whoever is signed in on the device, or nobody.
-	WhoAnyone = "*"
-	// WhoSignedIn: anyone signed in on the device (Everyone in the constitution).
-	WhoSignedIn = "*signed-in"
-	// WhoNobody: a device with nobody signed in.
-	WhoNobody = "*nobody"
-	// onSep joins who and the device group in a policy's Source.
-	onSep = " on "
-	// ServicePrefix marks a rule's destination that is a forwarded service (by name, no ports).
-	ServicePrefix = "service:"
+	WhoAnyone     = rights.WhoAnyone
+	WhoSignedIn   = rights.WhoSignedIn
+	WhoNobody     = rights.WhoNobody
+	onSep         = rights.OnSep
+	ServicePrefix = rights.ServicePrefix
 )
 
-// splitSource gives a rule's source as who and the device group it is on ("" for any device). A
-// device group alone is anyone on it; a people group alone, its people on any device.
-func splitSource(src string) (who, on string) {
-	if i := strings.LastIndex(src, onSep+DevicePrefix); i >= 0 {
-		return src[:i], src[i+len(onSep):]
-	}
-	if isDeviceGroup(src) {
-		return WhoAnyone, src
-	}
-	return src, ""
-}
+func splitSource(src string) (who, on string) { return rights.SplitSource(src) }
 
-// joinSource is the policy Source for who on a device group ("" or "*": any device), in its
-// shortest form: anyone on a group is the group alone, as rules were written before 0.53.
-func joinSource(who, on string) string {
-	if on == "*" {
-		on = ""
-	}
-	switch {
-	case on == "":
-		return who
-	case who == WhoAnyone:
-		return on
-	}
-	return who + onSep + on
-}
+func joinSource(who, on string) string { return rights.JoinSource(who, on) }
 
-func isService(g string) bool { return strings.HasPrefix(g, ServicePrefix) }
+func isService(g string) bool { return rights.IsService(g) }
 
 // personOn reports whether a person is signed in on p with their rights now (the person layer is
 // open and approved), as the device's derived rights count them.
@@ -69,29 +32,27 @@ func personOn(p store.Peer) bool {
 	return p.User != "" && p.Person.Active && p.Person.Approved && !isolated(p)
 }
 
-// whoMatches reports whether who (a rule source's people side) holds for p.
-func whoMatches(p store.Peer, who string) bool {
-	switch who {
-	case WhoAnyone:
-		return true
-	case WhoSignedIn:
-		return personOn(p)
-	case WhoNobody:
-		return !personOn(p)
-	}
-	// A people group: the person signed in on p is in it (their groups count only while they are).
-	// A plain name of a rule written before 0.53 matches a device group of that name too (3.3).
-	return hasGroup(p.Groups, who)
+// asDevice is p as the rules see it (package rights).
+func asDevice(p store.Peer) rights.Device {
+	return rights.Device{ID: p.ID, Groups: p.Groups, PersonOn: personOn(p)}
 }
 
-// sourceIn reports whether p is one of a composite source's devices (who on a device group).
-func sourceIn(p store.Peer, src string) bool {
-	who, on := splitSource(src)
-	if on != "" && !slices.Contains(p.Groups, on) {
-		return false
-	}
-	return whoMatches(p, who)
+// ruleOf is a policy as the rules see it; rulesOf, every policy.
+func ruleOf(pol store.Policy) rights.Rule {
+	return rights.Rule{Source: pol.Source, Destination: pol.Destination, Posture: pol.Posture, OneWay: pol.OneWay, Ports: pol.Ports}
 }
+
+func rulesOf(policies []store.Policy) []rights.Rule {
+	out := make([]rights.Rule, len(policies))
+	for i, pol := range policies {
+		out[i] = ruleOf(pol)
+	}
+	return out
+}
+
+func whoMatches(p store.Peer, who string) bool { return rights.WhoMatches(asDevice(p), who) }
+
+func sourceIn(p store.Peer, src string) bool { return rights.SourceIn(asDevice(p), src) }
 
 // sourcesOverlap reports whether two rule ends can select the same devices, going by the names: a
 // conservative answer for posture checks (bypasses). Two plain groups compare as they did before

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"entowire.com/ento/internal/rights"
 	"entowire.com/ento/internal/store"
 )
 
@@ -25,7 +26,7 @@ import (
 // DevicePrefix wherever it is stored (ento's store, the identity provider), which the dashboard and
 // the CLI never show; people groups have none, so the identity provider's tokens stay plain. The
 // same name can be both.
-const DevicePrefix = "device:"
+const DevicePrefix = rights.DevicePrefix
 
 // The built-in device groups: isolated (kept apart), admin and operator (the device's role).
 const (
@@ -35,7 +36,7 @@ const (
 )
 
 // isDeviceGroup reports whether a group is a device group.
-func isDeviceGroup(g string) bool { return strings.HasPrefix(g, DevicePrefix) }
+func isDeviceGroup(g string) bool { return rights.IsDeviceGroup(g) }
 
 // deviceGroups gives a device's groups their prefix (what the CLI and older clients send plain).
 // Authority groups ("msp:operators") and "*" stay as they are.
@@ -57,9 +58,7 @@ func deviceGroups(gs []string) []string {
 
 // hasGroup reports whether groups hold g: a plain name (a rule, a link or a setting written without
 // a kind) matches the device group of that name too; device:NAME only the device group.
-func hasGroup(groups []string, g string) bool {
-	return slices.Contains(groups, g) || !strings.Contains(g, ":") && slices.Contains(groups, DevicePrefix+g)
-}
+func hasGroup(groups []string, g string) bool { return rights.HasGroup(groups, g) }
 
 func isolated(p store.Peer) bool {
 	for _, g := range []string{IsolatedGroup, "isolated"} {

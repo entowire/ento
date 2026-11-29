@@ -130,12 +130,15 @@ const (
 
 // Server is a running control node.
 type Server struct {
-	cfg     Config
-	release releaseCache
-	self    store.ControlNode
-	wg      *userspaceWG
-	http    *http.Server
-	reconMu sync.Mutex
+	cfg Config
+	// rightsChecks is what each device last said of its own decision of its peers' rights
+	// (api.CheckInRequest.RightsCheck), by its ID, so that a change is logged once.
+	rightsChecks sync.Map
+	release      releaseCache
+	self         store.ControlNode
+	wg           *userspaceWG
+	http         *http.Server
+	reconMu      sync.Mutex
 
 	verMu   sync.Mutex
 	version int64

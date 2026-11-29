@@ -419,6 +419,24 @@ so agents only receive updates. Control nodes are stateless between requests; an
 
 ## Policies
 
+What the rules decide (who is in whose map, what one may open on the other, what a route lets
+through) is package `internal/rights`: pure, devices and rules and posture results in, decisions
+out, so that the devices can later decide the same from what the co-signers signed (constitution
+8.3, `docs/plan.md`). The control nodes call it for every map.
+
+Since 0.65 each map also says what its peers' rights were decided from (`NetMap.Rights`): the
+device's groups (its machine layer's alone too) and whether a person is signed in on it, the same of
+each peer in the map, the rules that name the device or its machine layer, and the posture checks
+each passes among those the rules name. The agent decides with `internal/rights` itself
+(`rights.Check`: what each peer may open on it, and, while its person is signed in, what its
+machine layer alone may open on each peer) and logs where it differs from the map when that changes
+("rights decided here differ from the network map"); each check-in says it (`RightsCheck`), and a
+control node logs it when it changes ("rights decided on DEVICE differ from its map"). It changes
+nothing a device does: it is the evidence that devices can decide their rights before the
+co-signers sign them. A device learns from it the groups of the peers in its map and the rules that
+name it, which signed rights will give it anyway. Every map the control package's tests make is
+checked this way (`TestMain`), and so are the end-to-end test's.
+
 A policy names a source, a destination group (`*`: every device) and port rules: the
 source's devices may open connections to the destination's, which answer them (one way: 0.52,
 control node starts, `internal/control/oneway.go`, except one that requires posture checks, kept

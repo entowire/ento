@@ -252,6 +252,39 @@ type NetMap struct {
 	// it one: the agent fetches it from PathUpdate and installs it only if its own keys verify it
 	// and it is newer than itself.
 	Update *Update `json:"update,omitempty"`
+	// Rights (0.65) is what the control nodes decided this device's peers' rights from, for it to
+	// decide them itself and say where it differs (package rights; CheckInRequest.RightsCheck): the
+	// first step towards rights only the co-signers sign (constitution 8.3). It changes nothing the
+	// device does.
+	Rights *MapRights `json:"rights,omitempty"`
+}
+
+// MapRights is what a device's peers' rights are decided from: the device, each peer in the map
+// (by public key) and the rules that name the device.
+type MapRights struct {
+	Self  RightsDevice            `json:"self"`
+	Peers map[string]RightsDevice `json:"peers,omitempty"`
+	Rules []RightsRule            `json:"rules,omitempty"`
+}
+
+// RightsDevice is a device as the rules see it: its groups now (its person's too while they are
+// signed in), whether a person is, and the posture checks it passes among those the rules name.
+// For the device itself, also its machine layer alone (MachineGroups, MachineApproved).
+type RightsDevice struct {
+	Groups          []string `json:"groups,omitempty"`
+	PersonOn        bool     `json:"person_on,omitempty"`
+	Passes          []string `json:"passes,omitempty"`
+	MachineGroups   []string `json:"machine_groups,omitempty"`
+	MachineApproved bool     `json:"machine_approved,omitempty"`
+}
+
+// RightsRule is a rule (package rights).
+type RightsRule struct {
+	Source      string   `json:"source"`
+	Destination string   `json:"destination"`
+	Posture     []string `json:"posture,omitempty"`
+	OneWay      bool     `json:"one_way,omitempty"`
+	Ports       []string `json:"ports,omitempty"`
 }
 
 // Update is a release offered to a device.
@@ -1026,6 +1059,9 @@ type CheckInRequest struct {
 	// UpdateFailed says why the device's last self-update failed (0.58.2; "VERSION: why", up to 200
 	// characters; "": none): shown to administrators beside its version, audited when it changes.
 	UpdateFailed string `json:"update_failed,omitempty"`
+	// RightsCheck says where the device, deciding its peers' rights itself from NetMap.Rights,
+	// differs from its map (0.65; up to 200 characters; "": it agrees, or its map has no rights).
+	RightsCheck string `json:"rights_check,omitempty"`
 }
 
 // HWKeyRequest binds a device's hardware-held key (0.31): its public key (PKIX DER, base64) and

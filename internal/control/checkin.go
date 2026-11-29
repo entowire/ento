@@ -95,6 +95,7 @@ func (s *Server) handleCheckIn(w http.ResponseWriter, r *http.Request, self stor
 		s.audit(r, &self, "filter_failed", fmt.Sprintf("%s: %s; only the control nodes are its peers", peerLabel(self), printable(req.FilterFailed, 200)), "failed")
 	}
 	s.noteHereGuard(r.Context(), self, req.HereGuard)
+	s.noteRightsCheck(self, printable(req.RightsCheck, 200))
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal error")
@@ -279,5 +280,18 @@ func checkInInfo(out []api.PeerInfo, checkIns []store.CheckIn) {
 			out[i].CloneSuspected = c.Suspected
 			out[i].CloneSuspectedAt = c.SuspectedAt.UTC().Format(time.RFC3339)
 		}
+	}
+}
+
+// noteRightsCheck logs where a device, deciding its peers' rights itself (rights.Check, 0.65),
+// differs from its map, when that changes: the evidence that devices can decide them, before the
+// co-signers sign them (constitution 8.3).
+func (s *Server) noteRightsCheck(p store.Peer, d string) {
+	was, _ := s.rightsChecks.Swap(p.ID, d)
+	switch prev, _ := was.(string); {
+	case d != "" && d != prev:
+		s.cfg.Logf("rights decided on %s differ from its map: %s", peerLabel(p), d)
+	case d == "" && prev != "":
+		s.cfg.Logf("rights decided on %s agree with its map again", peerLabel(p))
 	}
 }

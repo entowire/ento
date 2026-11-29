@@ -27,12 +27,12 @@ import (
 
 	"entowire.com/ento/internal/api"
 	"entowire.com/ento/internal/names"
-	"entowire.com/ento/internal/ports"
+	"entowire.com/ento/internal/rights"
 	"entowire.com/ento/internal/store"
 )
 
 // routePrefix marks a policy destination that is a route, not a group.
-const routePrefix = "route:"
+const routePrefix = rights.RoutePrefix
 
 // gatewayAgents is the first agent version that forwards to a route's networks, exitAgents the first
 // that is an exit.
@@ -47,25 +47,12 @@ const exitNetwork = "0.0.0.0/0"
 // maxRouteNetworks limits the networks of one route.
 const maxRouteNetworks = 16
 
-func isRoute(dest string) bool { return strings.HasPrefix(dest, routePrefix) }
+func isRoute(dest string) bool { return rights.IsRoute(dest) }
 
 // routeAccess returns the port rules the policies give p in route r (ok false: none reaches it).
 // Posture checks are applied as for policies between groups.
 func routeAccess(p store.Peer, r store.Route, policies []store.Policy, ps *postureState) ([]string, bool) {
-	var lists [][]string
-	for _, pol := range policies {
-		if pol.Destination != routePrefix+r.Name || !inGroup(p, pol.Source) {
-			continue
-		}
-		if len(pol.Posture) > 0 && !ps.passes(p, pol.Posture) {
-			continue
-		}
-		lists = append(lists, pol.Ports)
-	}
-	if len(lists) == 0 {
-		return nil, false
-	}
-	return ports.Union(lists...), true
+	return rights.RouteAccess(asDevice(p), r.Name, rulesOf(policies), ps)
 }
 
 // routeGateways maps each route to its gateway, among approved devices that are not suspended.

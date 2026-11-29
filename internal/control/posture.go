@@ -17,6 +17,7 @@ import (
 	"entowire.com/ento/internal/attest"
 	"entowire.com/ento/internal/names"
 	"entowire.com/ento/internal/ports"
+	"entowire.com/ento/internal/rights"
 	"entowire.com/ento/internal/store"
 )
 
@@ -278,6 +279,11 @@ func (ps *postureState) reason(p store.Peer, name string) string {
 	return ps.live(p, name)
 }
 
+// Passes reports whether the device passes every one of the checks (rights.Posture).
+func (ps *postureState) Passes(id int64, checks []string) bool {
+	return ps.passes(store.Peer{ID: id}, checks)
+}
+
 // passes reports whether a device passes every one of the checks.
 func (ps *postureState) passes(p store.Peer, checks []string) bool {
 	if ps == nil {
@@ -294,35 +300,12 @@ func (ps *postureState) passes(p store.Peer, checks []string) bool {
 // inGroup reports whether p is in group g ("*": every device), or one of a rule's source devices
 // (who on a device group, rules.go). A route ("route:NAME") and a forwarded service
 // ("service:NAME") are no group: rules to them are applied by routeAccess and serviceAllowed.
-func inGroup(p store.Peer, g string) bool {
-	switch {
-	case isRoute(g) || isService(g):
-		return false
-	case g == "*":
-		return true
-	case strings.HasPrefix(g, "*") || strings.Contains(g, onSep):
-		return sourceIn(p, g)
-	}
-	return hasGroup(p.Groups, g)
-}
+func inGroup(p store.Peer, g string) bool { return rights.InGroup(asDevice(p), g) }
 
-// allowed reports whether a policy lets a and b reach each other. "*" matches every peer. A policy
-// that requires posture checks leaves out each of its source devices that fails one of them (also
-// where that device is in its destination group too). ps may be nil when no policy requires any.
+// allowed reports whether a policy lets a and b reach each other (rights.Allowed). ps may be nil
+// when no policy requires posture checks.
 func allowed(a, b store.Peer, policies []store.Policy, ps *postureState) bool {
-	for _, pol := range policies {
-		if !(inGroup(a, pol.Source) && inGroup(b, pol.Destination)) && !(inGroup(b, pol.Source) && inGroup(a, pol.Destination)) {
-			continue
-		}
-		if len(pol.Posture) > 0 {
-			eligible := func(p store.Peer) bool { return !inGroup(p, pol.Source) || ps.passes(p, pol.Posture) }
-			if !eligible(a) || !eligible(b) {
-				continue
-			}
-		}
-		return true
-	}
-	return false
+	return rights.Allowed(asDevice(a), asDevice(b), rulesOf(policies), ps)
 }
 
 // needsPosture reports whether any policy requires posture checks.
@@ -823,28 +806,10 @@ func policyPorts(list []string) ([]string, error) {
 	return c, nil
 }
 
-// acceptFrom is what peer p may open on self: the union of the ports of every policy that lets p
-// open connections to self (posture checks as for allowed); empty when none does (p is in self's
-// map only to answer self's own connections, through a one-way policy).
+// acceptFrom is what peer p may open on self (rights.Accept): empty when no policy lets it open
+// anything (p is in self's map only to answer self's own connections, through a one-way policy).
 func acceptFrom(self, p store.Peer, policies []store.Policy, ps *postureState) []string {
-	var lists [][]string
-	for _, pol := range policies {
-		if len(pol.Posture) > 0 {
-			eligible := func(x store.Peer) bool { return !inGroup(x, pol.Source) || ps.passes(x, pol.Posture) }
-			if !eligible(self) || !eligible(p) {
-				continue
-			}
-		}
-		opens := inGroup(p, pol.Source) && inGroup(self, pol.Destination) ||
-			!pol.OneWay && inGroup(p, pol.Destination) && inGroup(self, pol.Source)
-		if opens {
-			lists = append(lists, pol.Ports)
-		}
-	}
-	if len(lists) == 0 {
-		return nil
-	}
-	return ports.Union(lists...)
+	return rights.Accept(asDevice(self), asDevice(p), rulesOf(policies), ps)
 }
 
 func (s *Server) handleUpdatePolicy(w http.ResponseWriter, r *http.Request, self store.Peer) {
