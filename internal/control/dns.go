@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"entowire.com/ento/internal/api"
+	"entowire.com/ento/internal/signed"
 	"entowire.com/ento/internal/store"
 )
 
@@ -350,6 +351,9 @@ func (s *Server) handleAddDNSRecord(w http.ResponseWriter, r *http.Request, self
 		return
 	}
 	rec := store.DNSRecord{Name: name, Address: addr, CreatedAt: time.Now(), CreatedBy: peerLabel(self)}
+	if !s.changeGate(w, r, self, []api.ChangeOp{api.NewChangeOp(api.ChangeSet, signed.KindName, nameLeaf(rec))}) {
+		return
+	}
 	if err := s.cfg.Store.AddDNSRecord(r.Context(), rec); err != nil {
 		if errors.Is(err, store.ErrExists) {
 			writeErr(w, http.StatusConflict, "that name has an address: delete it first")
@@ -365,6 +369,9 @@ func (s *Server) handleAddDNSRecord(w http.ResponseWriter, r *http.Request, self
 
 func (s *Server) handleDeleteDNSRecord(w http.ResponseWriter, r *http.Request, self store.Peer) {
 	name := r.PathValue("name")
+	if !s.changeGate(w, r, self, []api.ChangeOp{api.NewChangeOp(api.ChangeRemove, signed.KindName, api.NameLeaf{Name: name})}) {
+		return
+	}
 	if err := s.cfg.Store.DeleteDNSRecord(r.Context(), name); err != nil {
 		s.respondStoreErr(w, err)
 		return
@@ -405,6 +412,9 @@ func (s *Server) handleAddDNSForward(w http.ResponseWriter, r *http.Request, sel
 		}
 		f.Servers = append(f.Servers, a)
 	}
+	if !s.changeGate(w, r, self, []api.ChangeOp{api.NewChangeOp(api.ChangeSet, signed.KindZone, zoneLeaf(f))}) {
+		return
+	}
 	if err := s.cfg.Store.AddDNSForward(r.Context(), f); err != nil {
 		if errors.Is(err, store.ErrExists) {
 			writeErr(w, http.StatusConflict, "that zone is forwarded: delete it first")
@@ -424,6 +434,9 @@ func (s *Server) handleAddDNSForward(w http.ResponseWriter, r *http.Request, sel
 
 func (s *Server) handleDeleteDNSForward(w http.ResponseWriter, r *http.Request, self store.Peer) {
 	zone := r.PathValue("zone")
+	if !s.changeGate(w, r, self, []api.ChangeOp{api.NewChangeOp(api.ChangeRemove, signed.KindZone, api.ZoneLeaf{Zone: zone})}) {
+		return
+	}
 	if err := s.cfg.Store.DeleteDNSForward(r.Context(), zone); err != nil {
 		s.respondStoreErr(w, err)
 		return

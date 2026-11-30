@@ -9,7 +9,7 @@
 <link rel="stylesheet" href="/ento-id.css">
 <script src="/ento-id.js" defer></script>
 </head>
-<body data-mode="{{.Mode}}" data-request="{{.Request}}" data-client="{{.Client}}" data-title="{{.Title}}" data-device="{{.Device}}" data-providers="{{.Providers}}">
+<body data-mode="{{.Mode}}" data-request="{{.Request}}" data-client="{{.Client}}" data-title="{{.Title}}" data-device="{{.Device}}" data-providers="{{.Providers}}" data-change="{{.Change}}">
 <main>
   <p class="network">{{.Title}}</p>
 
@@ -46,6 +46,14 @@
   <section id="here" hidden>
     <h1>Sign in on this device</h1>
     <p>Sign in to use <strong>{{.Device}}</strong> as yourself. Whoever was signed in on it is signed out.</p>
+  </section>
+
+  <section id="sign" hidden>
+    <h1>Sign a change</h1>
+    <p>On <strong>{{.Device}}</strong>, you are about to:</p>
+    <ul>{{range .Lines}}<li>{{.}}</li>{{end}}</ul>
+    <p>Your passkey signs exactly this. Nothing else is signed with it.</p>
+    <button type="button" id="sign-go">Sign with my passkey</button>
   </section>
 
   <section id="upstream" hidden>

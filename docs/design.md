@@ -445,7 +445,9 @@ Control nodes with `--cosigners` and `--cosigner-keys` make the network's rights
 for each version of the network, each leaf changed by one authority (0.68): every device with its
 key, address, groups, approval and suspension (an administrator's), the person signed in on each
 (subject and people groups: a sign-in opens it, its limits end it), the posture checks each passes
-(its reports), every rule, every route with its gateway's key, and (0.69) every person's SSH keys
+(its reports), every rule, every route with its gateway's key, every DNS name and forwarded zone
+(0.70: they send devices' traffic somewhere, so they are rights; changing them is full
+administration's), and (0.69) every person's SSH keys
 (by subject; a device gets none, as only the co-signers check people's signatures); a device's rights are composed of
 them as the control nodes derive them (`rights.Compose`: its person's groups count while they are
 signed in, none on an isolated device), with salts derived from a key they share (the setting
@@ -487,6 +489,16 @@ nodes name them; changing them is the network owner's, with its offline key).
 `ento admin` signs every change of rights it asks for; a control node that has nothing to sign for
 a request makes it at once.
 
+**Passkeys sign changes (0.70).** Where the person has no SSH key in ssh-agent, `ento admin` has
+their passkey sign the prepared change: it asks the control node for a page (`/v1/admin/change-sign`,
+only for a change of this device and the person signed in on it), which ento id serves on the
+device's own sign-in (`/here/sign`, which only that device reaches), showing what the change does;
+the passkey signs the change's challenge (`api.ChangeChallenge`: its JSON hashed under `ento change
+v1`), and only the person the change names can sign it. `ento admin` waits for the signature and
+sends the change with it (`SignedChange.Passkey`), which the control node and the co-signers check
+against the person's passkeys as they check a sign-in's. A person's first SSH key is signed this
+way.
+
 **Invitations (0.69).** Each invitation that can still be used is a leaf (its key, the groups,
 approval and admin role it gives, until when), and each device's leaf names the invitation it
 joined with (`ento_peers.invitation`). An invitation's key comes from its secret, made only when it
@@ -495,7 +507,10 @@ counts a new invitation that one such op makes (once), and a new device only whe
 the rights it signed last names it, is valid, and gives it what it has, no more (the same groups, no
 approval it did not give). An invitation removed (used, expired, deleted) takes nothing away from
 anyone and needs no signature; nor does a session ended by its limits, or a posture gone. A
-linked network's devices (an authority's) and plain WireGuard peers are not checked this way yet.
+plain WireGuard peer's leaf names its gateway (`via`, 0.70): an administrator adds it directly, and
+signs its gateway, groups and, when they give it, its key (a `PlainOp`); the co-signer counts a new
+plain peer only when one such op makes it, once. A linked network's devices (an authority's) are
+not checked this way yet.
 
 **Sign-ins (0.69).** Each person's passkeys at the control nodes' own identity provider are in
 their leaf (credential ID, COSE public key, the provider's name as relying party). A passkey's
@@ -507,7 +522,10 @@ provider makes the same statement. The assertion is kept as a proof (`api.Sessio
 signed changes) before the session opens. A co-signer counts a new or changed session only with a
 proof for that device, recent, its nonce never used, by one of that person's passkeys in the
 rights it signed last, which it checks as WebAuthn does (a `webauthn.get` of that challenge, from
-the provider's origins, the person present and verified, the signature by that COSE key). Sign-ins
+the provider's origins, the person present and verified, the signature by that COSE key). A session that comes back
+for the same person on the same device within 7 days of a sign-in a passkey proved there counts too
+(0.70; a sign-in approval reopens it, `store.PersonReopen`): the co-signer keeps when it last saw
+each proven (`cosign-proven.json`). Sign-ins
 at an outside provider, or with a password and an app's code, prove nothing to it yet.
 
 **People (0.69).** Each person of the control nodes' own provider has a leaf with their e-mail,

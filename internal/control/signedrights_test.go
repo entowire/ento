@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
@@ -321,6 +322,21 @@ func TestSignedChanges(t *testing.T) {
 	second, _ := ssh.NewSignerFromKey(priv2)
 	signedDo("POST", api.PathPersonKeys, api.AddPersonKeyRequest{Person: self.User, Key: string(ssh.MarshalAuthorizedKey(second.PublicKey()))})
 	signedDo("DELETE", fmt.Sprintf("%s/%d", api.PathPeers, gw.ID), nil)
+	// A plain WireGuard peer through a Linux gateway with an endpoint.
+	tok3, _, _ := IssueToken(ctx, st, TokenOptions{Approve: true, Groups: []string{"servers"}, Name: "lin-gw"})
+	srv.checkVersion(ctx)
+	_, linRes := enrollAs(t, tok3, "lin-gw", "linux")
+	lin, _ := st.PeerByAddress(ctx, netip.MustParseAddr(linRes.Address))
+	if _, _, err := st.ObservePeer(ctx, lin.PublicKey, "198.51.100.7:51830", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	signRights()
+	var plain api.PlainResponse
+	signedDo("POST", api.PathPlain, api.PlainRequest{Name: "printer-2", Via: "lin-gw", Groups: []string{"printers"}}, &plain)
+	plainPeer, err := st.PeerByAddress(ctx, netip.MustParseAddr(plain.Address))
+	if err != nil {
+		t.Fatal(err)
+	}
 	var inv api.CreateTokenResponse
 	signedDo("POST", api.PathTokens, api.CreateTokenRequest{Groups: []string{"printers"}, Approve: true, TTLSeconds: 600}, &inv)
 	printer, _ := enroll(t, inv.Token, "printer-1")
@@ -335,6 +351,7 @@ func TestSignedChanges(t *testing.T) {
 		"device " + gw.PublicKey.String() + " removed (signed by ",
 		"invitation ",
 		"device " + printer.key.PublicKey().String() + " added (signed by the invitation ",
+		"device " + plainPeer.PublicKey.String() + " added (signed by " + self.User + " on ",
 	} {
 		if !slices.ContainsFunc(logs, func(l string) bool { return strings.Contains(l, want) }) {
 			t.Errorf("no %q in\n%s", want, strings.Join(logs, "\n"))

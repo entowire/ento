@@ -205,9 +205,13 @@ func (s *Server) makeLeaves(ctx context.Context, st *signedState) error {
 		return err
 	}
 	checks := ruleChecks(policies)
+	via, err := s.plainVias(ctx, peers)
+	if err != nil {
+		return err
+	}
 	for _, p := range peers {
 		k := p.PublicKey.String()
-		if err := add(deviceLeafID(k), signed.KindDevice, deviceLeaf(p)); err != nil {
+		if err := add(deviceLeafID(k), signed.KindDevice, deviceLeaf(p, via[p.ID])); err != nil {
 			return err
 		}
 		if pl := p.Person; pl.Active && pl.Approved {
@@ -243,6 +247,24 @@ func (s *Server) makeLeaves(ctx context.Context, st *signedState) error {
 	}
 	if err := add("roles", signed.KindRoles, s.rolesLeaf()); err != nil {
 		return err
+	}
+	records, err := s.cfg.Store.DNSRecords(ctx)
+	if err != nil {
+		return err
+	}
+	for _, rec := range records {
+		if err := add("name "+rec.Name, signed.KindName, nameLeaf(rec)); err != nil {
+			return err
+		}
+	}
+	zones, err := s.cfg.Store.DNSForwards(ctx)
+	if err != nil {
+		return err
+	}
+	for _, z := range zones {
+		if err := add("zone "+z.Zone, signed.KindZone, zoneLeaf(z)); err != nil {
+			return err
+		}
 	}
 	people, err := s.personLeaves(ctx)
 	if err != nil {
@@ -310,6 +332,19 @@ func (s *Server) addSigned(ctx context.Context, nm *api.NetMap, self store.Peer)
 	}
 	nm.Signed = out
 	return nil
+}
+
+// nameLeaf and zoneLeaf are a DNS record and a forwarded zone as the signed rights have them.
+func nameLeaf(r store.DNSRecord) api.NameLeaf {
+	return api.NameLeaf{Name: r.Name, Address: r.Address.String()}
+}
+
+func zoneLeaf(f store.DNSForward) api.ZoneLeaf {
+	z := api.ZoneLeaf{Zone: f.Zone}
+	for _, a := range f.Servers {
+		z.Servers = append(z.Servers, a.String())
+	}
+	return z
 }
 
 // rolesLeaf is the network's role groups, as the control nodes name them.
@@ -426,9 +461,43 @@ func passkeyKey(pk store.IDPasskey, rpID string) (api.PasskeyKey, bool) {
 }
 
 // deviceLeaf is a device's leaf of the signed rights: what an administrator gives it.
-func deviceLeaf(p store.Peer) api.DeviceLeaf {
+func deviceLeaf(p store.Peer, via string) api.DeviceLeaf {
 	return api.DeviceLeaf{Key: p.PublicKey.String(), Address: p.Address.String(), Groups: p.Machine.Groups,
-		Approved: p.Machine.Approved, Suspended: p.Suspended, Invitation: p.Invitation}
+		Approved: p.Machine.Approved, Suspended: p.Suspended, Invitation: p.Invitation, Via: via}
+}
+
+// plainVias are the plain WireGuard peers' gateways' keys, by the plain peer's ID.
+func (s *Server) plainVias(ctx context.Context, peers []store.Peer) (map[int64]string, error) {
+	plain, err := s.cfg.Store.PlainPeers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	keys := make(map[int64]string, len(peers))
+	for _, p := range peers {
+		keys[p.ID] = p.PublicKey.String()
+	}
+	out := map[int64]string{}
+	for id, pp := range plain {
+		if k, ok := keys[pp.Gateway]; ok {
+			out[id] = k
+		} else {
+			out[id] = "none" // its gateway is gone
+		}
+	}
+	return out, nil
+}
+
+// plainVia is a device's gateway's key if it is a plain WireGuard peer ("" if it is not).
+func (s *Server) plainVia(ctx context.Context, p store.Peer) string {
+	peers, err := s.cfg.Store.Peers(ctx)
+	if err != nil {
+		return ""
+	}
+	via, err := s.plainVias(ctx, peers)
+	if err != nil {
+		return ""
+	}
+	return via[p.ID]
 }
 
 // The ops of changes of rights a person signs (changes.go): a rule, a device, a route, a person's
@@ -437,8 +506,8 @@ func ruleOp(op string, pol store.Policy) api.ChangeOp {
 	return api.NewChangeOp(op, signed.KindRule, rightsRule(pol))
 }
 
-func deviceOp(p store.Peer) api.ChangeOp {
-	return api.NewChangeOp(api.ChangeSet, signed.KindDevice, deviceLeaf(p))
+func (s *Server) deviceOp(ctx context.Context, p store.Peer) api.ChangeOp {
+	return api.NewChangeOp(api.ChangeSet, signed.KindDevice, deviceLeaf(p, s.plainVia(ctx, p)))
 }
 
 func mapKeys[V any](m map[string]V) []string {

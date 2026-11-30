@@ -36,26 +36,36 @@ func (s *Server) sessionBy(body []byte, proofs []api.SessionProof, now time.Time
 			continue
 		}
 		i := slices.IndexFunc(person.Passkeys, func(k api.PasskeyKey) bool { return k.ID == p.Credential })
-		if i < 0 || verifyAssertion(p, person.Passkeys[i]) != nil {
+		if i < 0 || VerifyAssertion(api.SessionChallenge(st), proofAssertion(p), person.Passkeys[i]) != nil {
 			continue
 		}
 		if s.used == nil {
 			s.used = map[string]time.Time{}
 		}
 		s.used[st.Nonce] = now
+		if s.proven == nil {
+			s.proven = map[string]time.Time{}
+		}
+		s.proven[sess.Device+" "+sess.Person] = now
 		return sess.Person + "'s passkey"
 	}
 	return ""
 }
 
-// verifyAssertion checks that p's assertion is the passkey k's of p's statement: a WebAuthn
-// "webauthn.get" whose challenge is the statement's, from one of the identity provider's origins
-// (its name, on 443 or the device sign-in's port), the person present and verified.
-func verifyAssertion(p api.SessionProof, k api.PasskeyKey) error {
+// proofAssertion is a sign-in's proof's assertion.
+func proofAssertion(p api.SessionProof) api.PasskeyAssertion {
+	return api.PasskeyAssertion{Credential: p.Credential, ClientDataJSON: p.ClientDataJSON, AuthenticatorData: p.AuthenticatorData,
+		Signature: p.Signature}
+}
+
+// VerifyAssertion checks that a is the passkey k's assertion of challenge: a WebAuthn
+// "webauthn.get" whose challenge it is, from one of the identity provider's origins (its name, on
+// 443 or the device sign-in's port), the person present and verified.
+func VerifyAssertion(challenge []byte, a api.PasskeyAssertion, k api.PasskeyKey) error {
 	dec := base64.RawURLEncoding.DecodeString
-	cd, err1 := dec(p.ClientDataJSON)
-	ad, err2 := dec(p.AuthenticatorData)
-	sig, err3 := dec(p.Signature)
+	cd, err1 := dec(a.ClientDataJSON)
+	ad, err2 := dec(a.AuthenticatorData)
+	sig, err3 := dec(a.Signature)
 	key, err4 := dec(k.Key)
 	if err := errors.Join(err1, err2, err3, err4); err != nil {
 		return err
@@ -68,10 +78,10 @@ func verifyAssertion(p api.SessionProof, k api.PasskeyKey) error {
 	if err := json.Unmarshal(cd, &c); err != nil {
 		return err
 	}
-	challenge, err := dec(c.Challenge)
+	got, err := dec(c.Challenge)
 	switch {
-	case err != nil || c.Type != "webauthn.get" || !bytes.Equal(challenge, api.SessionChallenge(p.Statement)):
-		return errors.New("not an assertion of this statement")
+	case err != nil || c.Type != "webauthn.get" || !bytes.Equal(got, challenge):
+		return errors.New("not an assertion of this challenge")
 	case c.Origin != "https://"+k.RPID && c.Origin != "https://"+k.RPID+":4443":
 		return errors.New("from another origin")
 	case len(ad) < 37:
@@ -94,4 +104,19 @@ func verifyAssertion(p api.SessionProof, k api.PasskeyKey) error {
 		return errors.New("the signature does not verify")
 	}
 	return nil
+}
+
+// reopened says whether a session comes back within reopenWithin of a sign-in of that person on
+// that device that a passkey proved (a sign-in approval reopens it, store.PersonReopen): "" when it
+// does not.
+func (s *Server) reopened(body []byte, now time.Time) string {
+	var sess api.SessionLeaf
+	if json.Unmarshal(body, &sess) != nil {
+		return ""
+	}
+	at, ok := s.proven[sess.Device+" "+sess.Person]
+	if !ok || now.Sub(at) > reopenWithin {
+		return ""
+	}
+	return "a sign-in " + sess.Person + "'s passkey proved on " + at.UTC().Format("2006-01-02 15:04") + " (reopened)"
 }

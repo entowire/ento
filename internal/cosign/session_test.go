@@ -3,6 +3,7 @@ package cosign
 import (
 	"encoding/base64"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,6 +25,9 @@ func TestVerifyAssertion(t *testing.T) {
 	key := api.PasskeyKey{ID: base64.RawURLEncoding.EncodeToString(a.CredentialID()),
 		Key: base64.RawURLEncoding.EncodeToString(a.COSEKey()), RPID: "id.example.net"}
 	st := api.SessionStatement{Network: "example.net", Device: "devicekey", Nonce: "n1", Time: 1}
+	verifyAssertion := func(p api.SessionProof, k api.PasskeyKey) error {
+		return VerifyAssertion(api.SessionChallenge(p.Statement), proofAssertion(p), k)
+	}
 	if err := verifyAssertion(proofBy(a, st), key); err != nil {
 		t.Fatalf("the passkey's assertion: %v", err)
 	}
@@ -104,5 +108,49 @@ func TestPeopleChanges(t *testing.T) {
 	s.signedBy(ch, []api.SignedChange{setup("ann@example.com")}, time.Now())
 	if ch[0].SignedBy != "" {
 		t.Fatalf("an unsigned setup link counts: %q", ch[0].SignedBy)
+	}
+}
+
+// TestReopened: a session a passkey proved, ended and back without a new proof, counts within a
+// week of that sign-in (a sign-in approval reopens it); another person's does not.
+func TestReopened(t *testing.T) {
+	s, err := Open(t.TempDir(), "example.net", t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := idtest.New(t, "id.example.net")
+	pk := api.PasskeyKey{ID: base64.RawURLEncoding.EncodeToString(a.CredentialID()),
+		Key: base64.RawURLEncoding.EncodeToString(a.COSEKey()), RPID: "id.example.net"}
+	person := leaf(t, signed.KindPerson, api.PersonLeaf{Subject: "ann", Passkeys: []api.PasskeyKey{pk}})
+	device := leaf(t, signed.KindDevice, api.DeviceLeaf{Key: "d1", Address: "100.64.1.1"})
+	session := leaf(t, signed.KindSession, api.SessionLeaf{Device: "d1", Person: "ann"})
+	other := leaf(t, signed.KindSession, api.SessionLeaf{Device: "d1", Person: "bo"})
+	whose := func(p Proposal) string {
+		t.Helper()
+		ans, err := s.Sign(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range ans.Changes {
+			if c.Needs == NeedsSignIn {
+				return c.SignedBy
+			}
+		}
+		return "no session change"
+	}
+	s.Sign(proposal(1, person, device))
+	st := api.SessionStatement{Network: "example.net", Device: "d1", Nonce: "n1", Time: time.Now().Unix()}
+	p2 := proposal(2, person, device, session)
+	p2.Sessions = []api.SessionProof{proofBy(a, st)}
+	if by := whose(p2); !strings.Contains(by, "ann's passkey") {
+		t.Fatalf("the sign-in: %q", by)
+	}
+	s.Sign(proposal(3, person, device))
+	if by := whose(proposal(4, person, device, session)); !strings.Contains(by, "reopened") {
+		t.Fatalf("reopened: %q", by)
+	}
+	s.Sign(proposal(5, person, device))
+	if by := whose(proposal(6, person, device, other)); by != "" {
+		t.Fatalf("another person, without a proof: %q", by)
 	}
 }

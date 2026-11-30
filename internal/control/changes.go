@@ -7,10 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"entowire.com/ento/internal/api"
-	"entowire.com/ento/internal/sshsig"
+	"entowire.com/ento/internal/cosign"
 	"entowire.com/ento/internal/store"
 )
 
@@ -57,7 +58,7 @@ func (s *Server) changeGate(w http.ResponseWriter, r *http.Request, self store.P
 		writeJSON(w, http.StatusOK, api.ChangeToSign{Change: c, Keys: keys})
 		return false
 	}
-	sc, err := s.checkSignedChange(sig, self, ops, keys, time.Now())
+	sc, err := s.checkSignedChange(r, sig, self, ops, time.Now())
 	if err != nil {
 		s.audit(r, &self, "change_signature", err.Error(), "denied")
 		writeErr(w, http.StatusForbidden, "the change's signature: "+err.Error())
@@ -73,8 +74,8 @@ func (s *Server) changeGate(w http.ResponseWriter, r *http.Request, self store.P
 
 // sameDeviceLeaf reports whether a and b are the same device as the signed rights have it.
 func sameDeviceLeaf(a, b store.Peer) bool {
-	x, _ := json.Marshal(deviceLeaf(a))
-	y, _ := json.Marshal(deviceLeaf(b))
+	x, _ := json.Marshal(deviceLeaf(a, ""))
+	y, _ := json.Marshal(deviceLeaf(b, ""))
 	return string(x) == string(y)
 }
 
@@ -95,7 +96,7 @@ func (s *Server) personKeysOf(r *http.Request, sub string) ([]string, error) {
 
 // checkSignedChange reads a signed change (api.HeaderChangeSignature) and checks it is this one,
 // signed by one of keys.
-func (s *Server) checkSignedChange(header string, self store.Peer, ops []api.ChangeOp, keys []string, now time.Time) (api.SignedChange, error) {
+func (s *Server) checkSignedChange(r *http.Request, header string, self store.Peer, ops []api.ChangeOp, now time.Time) (api.SignedChange, error) {
 	var sc api.SignedChange
 	b, err := base64.StdEncoding.DecodeString(header)
 	if err == nil {
@@ -121,9 +122,64 @@ func (s *Server) checkSignedChange(header string, self store.Peer, ops []api.Cha
 	case c.Nonce == "":
 		return sc, errors.New("without a nonce")
 	}
-	msg, _ := json.Marshal(c)
-	if _, err := sshsig.Verify([]byte(sc.Signature), msg, api.ChangeNamespace, keys); err != nil {
+	person, err := s.personLeaf(r.Context(), self.User)
+	if err != nil {
 		return sc, err
 	}
-	return sc, nil
+	return sc, cosign.ChangeSignedBy(sc, person)
+}
+
+// handleChangeSign asks for a page on the device's own sign-in that signs a prepared change with
+// the person's passkey (0.70): the change must be this device's and its person's, on this network.
+func (s *Server) handleChangeSign(w http.ResponseWriter, r *http.Request, self store.Peer) {
+	var req api.ChangeSignRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || len(req.Change.Ops) == 0 {
+		writeErr(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	c := req.Change
+	if c.Network != s.networkName() || c.Device != self.PublicKey.String() || self.User == "" || c.Person != self.User {
+		writeErr(w, http.StatusForbidden, "a change is signed on its own device, by the person signed in on it")
+		return
+	}
+	if s.id == nil {
+		writeErr(w, http.StatusNotImplemented, "this network's sign-in is not the control nodes' own: changes are signed with an SSH key")
+		return
+	}
+	var lines []string
+	for _, op := range c.Ops {
+		lines = append(lines, api.DescribeOp(op))
+	}
+	start, err := s.id.StartChangeSign(r.Context(), c, lines)
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, start)
+}
+
+// handleChangeSigned says whether a change is signed yet (waiting up to ?wait= seconds, at most 25).
+func (s *Server) handleChangeSigned(w http.ResponseWriter, r *http.Request, self store.Peer) {
+	if s.id == nil {
+		writeErr(w, http.StatusNotImplemented, "this network's sign-in is not the control nodes' own")
+		return
+	}
+	wait, _ := strconv.Atoi(r.URL.Query().Get("wait"))
+	deadline := time.Now().Add(time.Duration(min(max(wait, 0), 25)) * time.Second)
+	for {
+		st, err := s.id.ChangeSigned(r.Context(), r.PathValue("id"), self.User)
+		if err != nil || st.Done || time.Now().After(deadline) {
+			if err != nil {
+				s.respondStoreErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, st)
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
 }

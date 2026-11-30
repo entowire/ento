@@ -3,6 +3,7 @@ package control
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 
 	"entowire.com/ento/internal/api"
 	"entowire.com/ento/internal/cosign"
+	entoid "entowire.com/ento/internal/id"
 	"entowire.com/ento/internal/id/idtest"
 )
 
@@ -260,5 +262,101 @@ func TestUpdateFailedCheckIn(t *testing.T) {
 	dev.do(t, "POST", api.PathCheckIn, api.CheckInRequest{Token: out.Token}, &out)
 	if got := failed(); got != "" {
 		t.Fatalf("not cleared: %q", got)
+	}
+}
+
+// TestPasskeySignedChange: an administrator signs a change with their passkey on their device's own
+// page (0.70): ento admin asks for the page, the passkey signs the change's challenge there, and the
+// control node makes the change with that signature, which the co-signers count; another person's
+// passkey, or another device's page, signs nothing.
+func TestPasskeySignedChange(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv, st, logs := idNode(t, ctx)
+	person := func(email string, groups ...string) (api.Person, *idtest.Authenticator) {
+		p, link, _, err := invitePerson(ctx, srv.people, email, groups)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := idtest.New(t, testIDName)
+		setUp(t, srv, link.Link, a)
+		return p, a
+	}
+	_, anaKey := person("ana@example.com", "admins")
+	_, boKey := person("bo@example.com", "admins")
+	tok, _, _ := IssueToken(ctx, st, TokenOptions{Admin: true, Approve: true, Groups: []string{"admin"}})
+	srv.checkVersion(ctx)
+	laptop, res := enroll(t, tok, "laptop")
+	laptop.do(t, "POST", api.PathCheckIn, api.CheckInRequest{HereGuard: true}, nil)
+	for range 3 {
+		cs, err := cosign.Open(t.TempDir(), srv.networkName(), t.Logf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hs := httptest.NewServer(cs.Handler())
+		t.Cleanup(hs.Close)
+		srv.cfg.Cosigners, srv.cfg.CosignerKeys = append(srv.cfg.Cosigners, hs.URL), append(srv.cfg.CosignerKeys, cs.PublicKey())
+	}
+	signRights := func() {
+		t.Helper()
+		srv.checkVersion(ctx)
+		var nm api.NetMap
+		laptop.do(t, "GET", api.PathNetMap, nil, &nm)
+	}
+	hereSignIn(t, srv, res.Address, anaKey, "", 200)
+	signRights()
+
+	rule := api.Policy{Source: "device:admin", Destination: "*", Ports: []string{"tcp/22"}}
+	laptop.header = http.Header{api.HeaderChange: {"prepare"}}
+	var prep api.ChangeToSign
+	if code := laptop.do(t, "POST", api.PathPolicies, rule, &prep); code != 200 || len(prep.Change.Ops) != 1 {
+		t.Fatalf("prepare: %d %+v", code, prep)
+	}
+	laptop.header = nil
+	var start api.ChangeSignStart
+	if code := laptop.do(t, "POST", api.PathChangeSign, api.ChangeSignRequest{Change: prep.Change}, &start); code != 200 || start.ID == "" {
+		t.Fatalf("change-sign: %d %+v", code, start)
+	}
+	// The page shows the change, on this device only.
+	if w := hereCall(t, srv, res.Address, "GET", entoid.SignPath+"?c="+start.ID, nil); w.Code != 200 || !strings.Contains(w.Body.String(), "add rule") {
+		t.Fatalf("the page: %d %s", w.Code, w.Body)
+	}
+	tok2, _, _ := IssueToken(ctx, st, TokenOptions{Approve: true})
+	other, res2 := enroll(t, tok2, "other")
+	other.do(t, "POST", api.PathCheckIn, api.CheckInRequest{HereGuard: true}, nil)
+	if w := hereCall(t, srv, res2.Address, "GET", entoid.SignPath+"?c="+start.ID, nil); w.Code != 403 {
+		t.Fatalf("another device's page: %d", w.Code)
+	}
+	signWith := func(a *idtest.Authenticator, want int) {
+		t.Helper()
+		w := hereCall(t, srv, res.Address, "POST", "/sign/begin", map[string]any{"change": start.ID})
+		var begin map[string]any
+		json.Unmarshal(w.Body.Bytes(), &begin)
+		if w.Code != 200 {
+			t.Fatalf("sign begin: %d %s", w.Code, w.Body)
+		}
+		a.Origin = hereOrigin(testIDName)
+		w = hereCall(t, srv, res.Address, "POST", "/sign/finish", map[string]any{"ceremony": begin["ceremony"],
+			"credential": a.Get(begin["publicKey"].(map[string]any))})
+		if w.Code != want {
+			t.Fatalf("sign finish: %d %s, want %d", w.Code, w.Body, want)
+		}
+	}
+	signWith(boKey, 403) // another admin's passkey: not the person who asked
+	signWith(anaKey, 200)
+	var status api.ChangeSignStatus
+	laptop.do(t, "GET", api.PathChangeSign+"/"+start.ID, nil, &status)
+	if status.Signed == nil || status.Signed.Passkey == nil {
+		t.Fatalf("status: %+v", status)
+	}
+	b, _ := json.Marshal(status.Signed)
+	laptop.header = http.Header{api.HeaderChangeSignature: {base64.StdEncoding.EncodeToString(b)}}
+	if code := laptop.do(t, "POST", api.PathPolicies, rule, nil); code != http.StatusCreated {
+		t.Fatalf("the signed change: %d", code)
+	}
+	laptop.header = nil
+	signRights()
+	if logs.count("added (signed by ") == 0 || logs.count(`"ports":["tcp/22"]} added (signed by`) == 0 {
+		t.Fatal("the co-signers did not count the passkey's signature")
 	}
 }

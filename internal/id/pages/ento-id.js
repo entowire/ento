@@ -412,4 +412,22 @@ async function setup() {
   await next();
 }
 
-({ authorize, device, here, upstream, setup, account, home: () => show("home"), error: () => {} })[body.mode]?.();
+// sign signs a change of the network's rights with a passkey (0.70): the page shows what it does;
+// the passkey signs its challenge, nothing else.
+function sign() {
+  show("sign");
+  $("sign-go").onclick = async () => {
+    if (noPasskeys()) return;
+    try {
+      await busy(async () => {
+        const start = await call("/sign/begin", { change: body.change });
+        const cred = await navigator.credentials.get({ publicKey: requestOptions(start.publicKey) });
+        await call("/sign/finish", { ceremony: start.ceremony, credential: credentialJSON(cred) });
+      });
+      done("Signed", "The change is signed. ento goes on with it; you can close this tab.");
+      setTimeout(() => window.close(), 1500);
+    } catch (e) { error(passkeyError(e)); }
+  };
+}
+
+({ authorize, device, here, upstream, setup, account, sign, home: () => show("home"), error: () => {} })[body.mode]?.();

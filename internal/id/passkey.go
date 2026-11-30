@@ -46,6 +46,8 @@ type ceremony struct {
 	Session  webauthn.SessionData `json:"session"`
 	// Statement is what the sign-in commits to (here, 0.69: its challenge is its SessionChallenge).
 	Statement *api.SessionStatement `json:"statement,omitempty"`
+	// Change is the change a passkey signs (Purpose "change", 0.70): its state's ID (sign.go).
+	Change string `json:"change,omitempty"`
 }
 
 // errNoAccess: the passkey is unknown, or its person may not sign in.

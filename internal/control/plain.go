@@ -13,6 +13,7 @@ import (
 
 	"entowire.com/ento/internal/api"
 	"entowire.com/ento/internal/names"
+	"entowire.com/ento/internal/signed"
 	"entowire.com/ento/internal/store"
 )
 
@@ -98,6 +99,13 @@ func (s *Server) handleAddPlain(w http.ResponseWriter, r *http.Request, self sto
 			return
 		}
 		priv, pub = &k, k.PublicKey()
+	}
+	op := api.PlainOp{Via: gw.PublicKey.String(), Groups: groups}
+	if req.PublicKey != "" {
+		op.PublicKey = pub.String()
+	}
+	if !s.changeGate(w, r, self, []api.ChangeOp{api.NewChangeOp(api.ChangeSet, signed.KindPlain, op)}) {
+		return
 	}
 	psk := newKey()
 	p, err := s.cfg.Store.CreatePlainPeer(r.Context(), pub, req.Name, groups,

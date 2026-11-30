@@ -351,10 +351,51 @@ type ChangeToSign struct {
 	Keys   []string `json:"keys"`
 }
 
-// SignedChange is a change with the person's signature (armored, package sshsig).
+// SignedChange is a change with the person's signature: by an SSH key (Signature, armored, package
+// sshsig), or by a passkey (Passkey: its assertion of ChangeChallenge, 0.70).
 type SignedChange struct {
-	Change    Change `json:"change"`
-	Signature string `json:"signature"`
+	Change    Change            `json:"change"`
+	Signature string            `json:"signature,omitempty"`
+	Passkey   *PasskeyAssertion `json:"passkey,omitempty"`
+}
+
+// PasskeyAssertion is a passkey's WebAuthn assertion, as the browser gives it (base64url): what a
+// passkey signs a change or a sign-in with.
+type PasskeyAssertion struct {
+	Credential        string `json:"credential"`
+	ClientDataJSON    string `json:"client_data_json"`
+	AuthenticatorData string `json:"authenticator_data"`
+	Signature         string `json:"signature"`
+}
+
+// ChangeChallenge is the WebAuthn challenge a passkey signs a change with (0.70).
+func ChangeChallenge(c Change) []byte {
+	b, _ := json.Marshal(c)
+	h := sha256.Sum256(append([]byte("ento change v1\x00"), b...))
+	return h[:]
+}
+
+// PathChangeSign: a change of rights signed with a passkey (0.70): POST asks for a page on the
+// device's own sign-in that shows the change and signs it (ChangeSignRequest → ChangeSignStart);
+// GET PathChangeSign + "/{id}" says whether it is signed (ChangeSignStatus, ?wait=SECONDS).
+const PathChangeSign = "/v1/admin/change-sign"
+
+// ChangeSignRequest is a prepared change (ChangeToSign.Change) to sign with a passkey.
+type ChangeSignRequest struct {
+	Change Change `json:"change"`
+}
+
+// ChangeSignStart is where the person signs it: the page, on the device's own sign-in.
+type ChangeSignStart struct {
+	ID  string `json:"id"`
+	URL string `json:"url"`
+}
+
+// ChangeSignStatus is a passkey's signature of a change, once there is one.
+type ChangeSignStatus struct {
+	Done    bool          `json:"done"`
+	Signed  *SignedChange `json:"signed,omitempty"`
+	Refused string        `json:"refused,omitempty"`
 }
 
 // SignedRights is a device's part of its network's signed rights (NetMap.Signed).
@@ -378,6 +419,16 @@ type DeviceLeaf struct {
 	Suspended bool     `json:"suspended,omitempty"`
 	// Invitation is the key of the invitation it joined with (InvitationLeaf.Key; none before 0.69).
 	Invitation string `json:"invitation,omitempty"`
+	// Via: a plain WireGuard peer's gateway, by key (0.70): an administrator added it (PlainOp).
+	Via string `json:"via,omitempty"`
+}
+
+// PlainOp is what an administrator signs of a plain WireGuard peer they add (0.70): its gateway (by
+// key), its groups, and its key when they give it (none: the control node makes it).
+type PlainOp struct {
+	Via       string   `json:"via"`
+	Groups    []string `json:"groups,omitempty"`
+	PublicKey string   `json:"public_key,omitempty"`
 }
 
 // InvitationLeaf is an invitation that can still be used (0.69): its key, what it gives the device
@@ -399,6 +450,20 @@ type RolesLeaf struct {
 	OperatorDevices []string `json:"operator_devices"`
 	AdminPeople     []string `json:"admin_people"`
 	OperatorPeople  []string `json:"operator_people"`
+}
+
+// NameLeaf is a name the network's devices resolve to an address (0.70; ento admin dns add): a
+// right, as it sends their traffic there.
+type NameLeaf struct {
+	Name    string `json:"name"`
+	Address string `json:"address"`
+}
+
+// ZoneLeaf is a zone whose names the network's devices ask these name servers (0.70; ento admin
+// dns forward).
+type ZoneLeaf struct {
+	Zone    string   `json:"zone"`
+	Servers []string `json:"servers"`
 }
 
 // SetupOp is what an administrator signs of a setup link (0.69): the person who may add a passkey

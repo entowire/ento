@@ -4,17 +4,18 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
 	"entowire.com/ento/internal/agent"
 	"entowire.com/ento/internal/api"
-	"entowire.com/ento/internal/signed"
 	"entowire.com/ento/internal/sshsig"
 )
 
@@ -28,7 +29,14 @@ func signedDo(ctx context.Context, c *agent.AdminClient, method, path string, in
 	signers, done, err := sshsig.AgentSigners()
 	defer done()
 	if err != nil || len(signers) == 0 {
-		return c.Do(ctx, method, path, in, out)
+		why := "no ssh-agent (SSH_AUTH_SOCK is not set: with sudo, keep it with sudo --preserve-env=SSH_AUTH_SOCK)"
+		switch {
+		case err != nil:
+			why = "the ssh-agent does not answer: " + err.Error()
+		case os.Getenv("SSH_AUTH_SOCK") != "":
+			why = "the ssh-agent holds no key"
+		}
+		return passkeyOrUnsigned(ctx, c, method, path, in, out, why)
 	}
 	var raw json.RawMessage
 	if err := c.DoWith(ctx, method, path, http.Header{api.HeaderChange: {"prepare"}}, in, &raw); err != nil {
@@ -55,11 +63,11 @@ func signedDo(ctx context.Context, c *agent.AdminClient, method, path string, in
 		}
 	}
 	if signer == nil {
-		fmt.Fprintln(os.Stderr, "unsigned: no key in ssh-agent is yours in this network (ento admin person key add): the co-signers will not count this change once they check")
-		return c.Do(ctx, method, path, in, out)
+		return signWithPasskey(ctx, c, method, path, in, out, prep.Change,
+			"no key in ssh-agent is yours in this network (ento admin person key add)")
 	}
 	for _, op := range prep.Change.Ops {
-		fmt.Fprintf(os.Stderr, "signing with %s: %s\n", shortKey(strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey())))), describeOp(op))
+		fmt.Fprintf(os.Stderr, "signing with %s: %s\n", shortKey(strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey())))), api.DescribeOp(op))
 	}
 	if strings.HasPrefix(signer.PublicKey().Type(), "sk-") {
 		fmt.Fprintln(os.Stderr, "touch your security key")
@@ -73,55 +81,61 @@ func signedDo(ctx context.Context, c *agent.AdminClient, method, path string, in
 	return c.DoWith(ctx, method, path, http.Header{api.HeaderChangeSignature: {base64.StdEncoding.EncodeToString(b)}}, in, out)
 }
 
-// describeOp is what a change does, for the person who signs it.
-func describeOp(op api.ChangeOp) string {
-	verb := map[string]string{api.ChangeSet: "set", api.ChangeRemove: "remove"}[op.Op]
-	if verb == "" {
-		verb = op.Op
+// passkeyOrUnsigned makes a change of rights signed with the person's passkey where it can (0.70),
+// or unsigned, saying why, once the control node says it is one (it prepares it: an older control
+// node, or a request that changes no rights, is made at once).
+func passkeyOrUnsigned(ctx context.Context, c *agent.AdminClient, method, path string, in, out any, why string) error {
+	var raw json.RawMessage
+	if err := c.DoWith(ctx, method, path, http.Header{api.HeaderChange: {"prepare"}}, in, &raw); err != nil {
+		return err
 	}
-	switch op.Kind {
-	case signed.KindRule:
-		var r api.RightsRule
-		if json.Unmarshal(op.Body, &r) == nil {
-			ports := "all"
-			if len(r.Ports) > 0 {
-				ports = strings.Join(r.Ports, ",")
-			}
-			verb = map[string]string{api.ChangeSet: "add", api.ChangeRemove: "remove"}[op.Op]
-			s := fmt.Sprintf("%s rule %s -> %s %s", verb, r.Source, r.Destination, ports)
-			if len(r.Posture) > 0 {
-				s += " posture " + strings.Join(r.Posture, ",")
-			}
-			return s
+	var fields map[string]json.RawMessage
+	var prep api.ChangeToSign
+	if json.Unmarshal(raw, &fields) != nil || fields["change"] == nil || json.Unmarshal(raw, &prep) != nil {
+		if out != nil && len(raw) > 0 {
+			return json.Unmarshal(raw, out)
 		}
-	case signed.KindDevice:
-		var d api.DeviceLeaf
-		if json.Unmarshal(op.Body, &d) == nil {
-			return fmt.Sprintf("%s device %s (%s): groups %s, approved %v, suspended %v", verb, d.Address, shortKey("key "+d.Key),
-				strings.Join(d.Groups, ","), d.Approved, d.Suspended)
+		return nil
+	}
+	if len(prep.Change.Ops) == 0 {
+		return c.Do(ctx, method, path, in, out)
+	}
+	return signWithPasskey(ctx, c, method, path, in, out, prep.Change, why)
+}
+
+// signWithPasskey has the person sign change with their passkey, on their device's own sign-in
+// page, and makes it with that signature; where the network signs nothing so (an outside sign-in),
+// or the person does not, it makes it unsigned and says why.
+func signWithPasskey(ctx context.Context, c *agent.AdminClient, method, path string, in, out any, change api.Change, why string) error {
+	unsigned := func(more string) error {
+		fmt.Fprintln(os.Stderr, "unsigned: "+why+more+": the co-signers will not count this change once they check")
+		return c.Do(ctx, method, path, in, out)
+	}
+	var start api.ChangeSignStart
+	if err := c.Do(ctx, "POST", api.PathChangeSign, api.ChangeSignRequest{Change: change}, &start); err != nil {
+		if st := agent.HTTPStatus(err); st == 404 || st == 405 || st == 501 {
+			return unsigned("")
 		}
-	case signed.KindRoute:
-		var r api.RightsRoute
-		if json.Unmarshal(op.Body, &r) == nil {
-			if op.Op == api.ChangeRemove {
-				return "remove route " + r.Name
-			}
-			what := strings.Join(r.Networks, ",")
-			if r.Exit {
-				what = "exit"
-			}
-			return fmt.Sprintf("set route %s: %s", r.Name, what)
+		return unsigned("; no passkey either: " + err.Error())
+	}
+	for _, op := range change.Ops {
+		fmt.Fprintf(os.Stderr, "to sign with your passkey: %s\n", api.DescribeOp(op))
+	}
+	fmt.Fprintf(os.Stderr, "open %s in a browser on this device, and sign it there (Ctrl-C: do not make it)\n", start.URL)
+	deadline := time.Now().Add(15 * time.Minute)
+	for time.Now().Before(deadline) {
+		var st api.ChangeSignStatus
+		if err := c.Do(ctx, "GET", api.PathChangeSign+"/"+start.ID+"?wait=25", nil, &st); err != nil {
+			return err
 		}
-	case signed.KindInvite:
-		var o api.InvitationOp
-		if json.Unmarshal(op.Body, &o) == nil {
-			return fmt.Sprintf("make an invitation: groups %s, approve %v, admin %v, for %ds", strings.Join(o.Groups, ","), o.Approve, o.Admin, o.TTL)
-		}
-	case signed.KindPerson:
-		var x api.PersonLeaf
-		if json.Unmarshal(op.Body, &x) == nil {
-			return fmt.Sprintf("%s the keys of %s: %d key(s)", verb, x.Subject, len(x.Keys))
+		switch {
+		case st.Signed != nil:
+			b, _ := json.Marshal(st.Signed)
+			fmt.Fprintln(os.Stderr, "signed with your passkey")
+			return c.DoWith(ctx, method, path, http.Header{api.HeaderChangeSignature: {base64.StdEncoding.EncodeToString(b)}}, in, out)
+		case st.Done:
+			return fmt.Errorf("not signed: %s", st.Refused)
 		}
 	}
-	return verb + " " + op.Kind + " " + string(op.Body)
+	return errors.New("not signed within 15 minutes: nothing was changed")
 }

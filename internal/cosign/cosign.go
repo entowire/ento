@@ -44,7 +44,12 @@ const (
 	lastFile   = "cosign.json"        // the last statement it signed
 	leavesFile = "cosign-leaves.json" // the leaves of the last rights it signed
 	usedFile   = "cosign-used.json"   // the nonces of the signed changes it took, with when
+	provenFile = "cosign-proven.json" // the last proven sign-in of each person on each device
 )
+
+// reopenWithin is how long after a sign-in a passkey proved a session of that person on that
+// device may come back without a new proof (store.PersonReopen: a sign-in approval reopens it).
+const reopenWithin = 7 * 24 * time.Hour
 
 // Proposal is what control nodes ask a co-signer to sign: the statement, and the leaves whose tree
 // has its root.
@@ -140,6 +145,8 @@ type Server struct {
 	last   *signed.Statement
 	leaves map[string]signed.Leaf // the last rights', by identity (leafIdentity)
 	used   map[string]time.Time   // the nonces of the signed changes it took, and when
+	// proven is when a passkey last proved a sign-in of a person on a device ("device person").
+	proven map[string]time.Time
 }
 
 // Open opens the co-signer of network whose state is in dir, making its key on first start.
@@ -181,6 +188,13 @@ func Open(dir, network string, logf func(string, ...any)) (*Server, error) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
+	if b, err := os.ReadFile(filepath.Join(dir, provenFile)); err == nil {
+		if err := json.Unmarshal(b, &s.proven); err != nil {
+			return nil, fmt.Errorf("%s: %w", filepath.Join(dir, provenFile), err)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
 	if b, err := os.ReadFile(filepath.Join(dir, usedFile)); err == nil {
 		if err := json.Unmarshal(b, &s.used); err != nil {
 			return nil, fmt.Errorf("%s: %w", filepath.Join(dir, usedFile), err)
@@ -208,6 +222,7 @@ func leafIdentity(l signed.Leaf) string {
 		Device  string `json:"device"`
 		Name    string `json:"name"`
 		Subject string `json:"subject"`
+		Zone    string `json:"zone"`
 	}
 	_ = json.Unmarshal(l.Body, &v)
 	switch l.Kind {
@@ -215,8 +230,10 @@ func leafIdentity(l signed.Leaf) string {
 		return l.Kind + " " + v.Key
 	case signed.KindSession, signed.KindPosture:
 		return l.Kind + " " + v.Device
-	case signed.KindRoute:
+	case signed.KindRoute, signed.KindName:
 		return l.Kind + " " + v.Name
+	case signed.KindZone:
+		return l.Kind + " " + v.Zone
 	case signed.KindPerson:
 		return l.Kind + " " + v.Subject
 	case signed.KindRoles:
@@ -434,6 +451,9 @@ func (s *Server) Sign(p Proposal) (Answer, error) {
 		switch {
 		case c.Needs == NeedsSignIn && c.Body != nil:
 			ch[i].SignedBy = s.sessionBy(c.Body, p.Sessions, time.Now())
+			if ch[i].SignedBy == "" {
+				ch[i].SignedBy = s.reopened(c.Body, time.Now())
+			}
 		case c.Needs == NeedsGroups:
 			ch[i].SignedBy = personGroups(c.Body, now)
 		}
@@ -452,6 +472,11 @@ func (s *Server) Sign(p Proposal) (Answer, error) {
 	}
 	if u, err := json.Marshal(s.used); err == nil {
 		if err := writeFile(filepath.Join(s.dir, usedFile), u); err != nil {
+			return Answer{}, err
+		}
+	}
+	if u, err := json.Marshal(s.proven); err == nil {
+		if err := writeFile(filepath.Join(s.dir, provenFile), u); err != nil {
 			return Answer{}, err
 		}
 	}
@@ -615,6 +640,7 @@ func (s *Server) signedBy(ch []Change, signedChanges []api.SignedChange, now tim
 	removed := map[string]by{}
 	var invites []by           // InvitationOps: each makes one invitation
 	var setups []by            // SetupOps: each lets one person add passkeys
+	var plains []by            // PlainOps: each adds one plain WireGuard peer
 	taken := map[string]bool{} // nonces of the changes that made one of ch
 	for _, sc := range signedChanges {
 		who, role, err := s.checkChange(sc, now)
@@ -632,6 +658,8 @@ func (s *Server) signedBy(ch []Change, signedChanges []api.SignedChange, now tim
 				continue
 			}
 			switch {
+			case op.Kind == signed.KindPlain && op.Op == api.ChangeSet:
+				plains = append(plains, by{op.Body, who, sc.Change.Nonce})
 			case op.Kind == signed.KindSetup && op.Op == api.ChangeSet:
 				var o api.SetupOp
 				if json.Unmarshal(op.Body, &o) == nil {
@@ -686,6 +714,21 @@ func (s *Server) signedBy(ch []Change, signedChanges []api.SignedChange, now tim
 			continue
 		}
 		if c.Needs == NeedsInvitation && c.Body != nil {
+			var d api.DeviceLeaf
+			if json.Unmarshal(c.Body, &d) == nil && d.Via != "" { // a plain WireGuard peer: an administrator added it
+				for j, x := range plains {
+					var o api.PlainOp
+					if x.who == "" || json.Unmarshal(x.body, &o) != nil {
+						continue
+					}
+					if o.Via == d.Via && slices.Equal(o.Groups, d.Groups) && (o.PublicKey == "" || o.PublicKey == d.Key) {
+						ch[i].SignedBy, taken[x.nonce] = x.who, true
+						plains[j].who = ""
+						break
+					}
+				}
+				continue
+			}
 			if by := s.invited(c.Body, now); by != "" {
 				ch[i].SignedBy = by
 				continue
@@ -769,8 +812,7 @@ func (s *Server) checkChange(sc api.SignedChange, now time.Time) (string, int, e
 	default:
 		return "", 0, errors.New("by someone whose role does not allow it")
 	}
-	msg, _ := json.Marshal(c)
-	if _, err := sshsig.Verify([]byte(sc.Signature), msg, api.ChangeNamespace, person.Keys); err != nil {
+	if err := ChangeSignedBy(sc, person); err != nil {
 		return "", 0, err
 	}
 	return c.Person + " on " + c.Device, role, nil
@@ -780,4 +822,19 @@ func (s *Server) checkChange(sc api.SignedChange, now time.Time) (string, int, e
 func leafOf(leaves map[string]signed.Leaf, id string, v any) bool {
 	l, ok := leaves[id]
 	return ok && json.Unmarshal(l.Body, v) == nil
+}
+
+// ChangeSignedBy checks that sc's signature is one of person's keys': an SSH key's of the change,
+// or a passkey's assertion of its challenge (api.ChangeChallenge).
+func ChangeSignedBy(sc api.SignedChange, person api.PersonLeaf) error {
+	if sc.Passkey != nil {
+		i := slices.IndexFunc(person.Passkeys, func(k api.PasskeyKey) bool { return k.ID == sc.Passkey.Credential })
+		if i < 0 {
+			return errors.New("signed by a passkey that is not the person's")
+		}
+		return VerifyAssertion(api.ChangeChallenge(sc.Change), *sc.Passkey, person.Passkeys[i])
+	}
+	msg, _ := json.Marshal(sc.Change)
+	_, err := sshsig.Verify([]byte(sc.Signature), msg, api.ChangeNamespace, person.Keys)
+	return err
 }

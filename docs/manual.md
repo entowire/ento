@@ -376,8 +376,15 @@ With a key of theirs in ssh-agent (`SSH_AUTH_SOCK`; keep it through `sudo` with 
 devices (`groups`, `approve`, `suspend`, `resume`, `role`, `delete`), routes and exits, people's
 keys. It shows what it signs (`signing with ssh-ed25519 ...: add rule admins -> device:servers
 tcp/22`; a security key asks for a touch), and the control node makes it only if the signature
-holds. Without a key they make it unsigned and say so; for now the co-signers only log what was not
-signed.
+holds. A key on a security key is used from OpenSSH's own ssh-agent (`eval $(ssh-agent)`, `ssh-add`
+its file, or `ssh-add -K` for keys kept on the security key): desktop agents (GNOME's, gpg-agent)
+refuse such keys.
+
+Without a key of theirs in ssh-agent (0.70), `ento admin` has the person's passkey sign the change:
+it prints a link to a page on the device's own sign-in, which shows the change and signs it with the
+passkey, and goes on once it is signed (Ctrl-C: nothing is changed). That is also how a person's
+first SSH key is signed. Where the network's sign-in is not the control nodes' own, the change is
+made unsigned, and `ento admin` says so; for now the co-signers only log what was not signed.
 
 ### Co-signers, in shadow (0.67)
 

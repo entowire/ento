@@ -1965,10 +1965,10 @@ func adminCmd(ctx context.Context, args []string) error {
 		if err == nil {
 			on, args, err = onFlag(args)
 		}
-		if err != nil || len(args) != 2 {
-			if err != nil && strings.HasPrefix(err.Error(), "rules go one way") {
-				return err
-			}
+		if err != nil {
+			return err // what is wrong (a port rule without its protocol, ...), not the usage
+		}
+		if len(args) != 2 {
 			return errors.New("usage: ento admin allow WHO DESTINATION [--on DEVICE_GROUP] [--ports RULE[,RULE...]] [--posture CHECK[,CHECK...]] (WHO opens, DESTINATION answers)")
 		}
 		if len(checks) > 0 {
@@ -2867,7 +2867,7 @@ func adminDNSCmd(ctx context.Context, c *agent.AdminClient, rest []string) error
 			return errors.New(usage)
 		}
 		var out api.DNSDomain
-		if err := c.Do(ctx, "PUT", api.PathDNSDomain, api.DNSDomain{Domain: args[0]}, &out); err != nil {
+		if err := signedDo(ctx, c, "PUT", api.PathDNSDomain, api.DNSDomain{Domain: args[0]}, &out); err != nil {
 			if code := agent.HTTPStatus(err); code == 404 || code == 405 {
 				return errors.New("the control plane sets its domain only by --dns-domain (older than ento 0.55)")
 			}
@@ -2880,7 +2880,7 @@ func adminDNSCmd(ctx context.Context, c *agent.AdminClient, rest []string) error
 			return errors.New(usage)
 		}
 		var out api.DNSRecord
-		if err := c.Do(ctx, "POST", api.PathDNSRecords, api.DNSRecord{Name: args[0], Address: args[1]}, &out); err != nil {
+		if err := signedDo(ctx, c, "POST", api.PathDNSRecords, api.DNSRecord{Name: args[0], Address: args[1]}, &out); err != nil {
 			return old(err)
 		}
 		fmt.Printf("%s is %s for the devices that reach it\n", out.Name, out.Address)
@@ -2889,13 +2889,13 @@ func adminDNSCmd(ctx context.Context, c *agent.AdminClient, rest []string) error
 		if len(args) != 1 {
 			return errors.New(usage)
 		}
-		return old(c.Do(ctx, "DELETE", api.PathDNSRecords+"/"+url.PathEscape(args[0]), nil, nil))
+		return old(signedDo(ctx, c, "DELETE", api.PathDNSRecords+"/"+url.PathEscape(args[0]), nil, nil))
 	case "forward":
 		if len(args) != 2 {
 			return errors.New(usage)
 		}
 		var out api.DNSForward
-		if err := c.Do(ctx, "POST", api.PathDNSForwards, api.DNSForward{Zone: args[0], Servers: splitList(args[1])}, &out); err != nil {
+		if err := signedDo(ctx, c, "POST", api.PathDNSForwards, api.DNSForward{Zone: args[0], Servers: splitList(args[1])}, &out); err != nil {
 			return old(err)
 		}
 		fmt.Printf("names in %s are asked of %s (by the devices that reach it)\n", out.Zone, strings.Join(out.Servers, ", "))
@@ -2904,7 +2904,7 @@ func adminDNSCmd(ctx context.Context, c *agent.AdminClient, rest []string) error
 		if len(args) != 1 {
 			return errors.New(usage)
 		}
-		return old(c.Do(ctx, "DELETE", api.PathDNSForwards+"/"+url.PathEscape(args[0]), nil, nil))
+		return old(signedDo(ctx, c, "DELETE", api.PathDNSForwards+"/"+url.PathEscape(args[0]), nil, nil))
 	}
 	return errors.New(usage)
 }

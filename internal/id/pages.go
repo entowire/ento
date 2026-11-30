@@ -23,6 +23,8 @@ type pageData struct {
 	Client  string // authorize: the application's name
 	Message string // error: what went wrong
 	Device  string // here: the device the browser runs on
+	Change  string // sign: the change's ID (its state), and Lines what it does
+	Lines   []string
 	// Providers are the outside providers offered (JSON: [{"name","title"}]).
 	Providers string
 }

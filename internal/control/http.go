@@ -54,6 +54,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET "+api.PathPersonKeys, s.adminOnly(s.handleListPersonKeys))
 	mux.HandleFunc("POST "+api.PathPersonKeys, s.adminOnly(s.handleAddPersonKey))
 	mux.HandleFunc("DELETE "+api.PathPersonKeys, s.adminOnly(s.handleDeletePersonKey))
+	mux.HandleFunc("POST "+api.PathChangeSign, s.operatorOnly(s.handleChangeSign))
+	mux.HandleFunc("GET "+api.PathChangeSign+"/{id}", s.operatorOnly(s.handleChangeSigned))
 	mux.HandleFunc("POST "+api.PathApprovals, s.keyHolder(false, s.handleRequestApproval))
 	mux.HandleFunc("GET "+api.PathApprovals, s.keyHolder(false, s.handlePendingApprovals))
 	mux.HandleFunc("GET "+api.PathApprovals+"/{id}", s.keyHolder(false, s.handleApprovalStatus))
@@ -1016,7 +1018,7 @@ func (s *Server) handleUpdatePeer(w http.ResponseWriter, r *http.Request, self s
 		off := false
 		u.PersonActive = &off
 	}
-	if after := current.With(u); !sameDeviceLeaf(current, after) && !s.changeGate(w, r, self, []api.ChangeOp{deviceOp(after)}) {
+	if after := current.With(u); !sameDeviceLeaf(current, after) && !s.changeGate(w, r, self, []api.ChangeOp{s.deviceOp(r.Context(), after)}) {
 		return
 	}
 	p, err := s.cfg.Store.UpdatePeer(r.Context(), id, u)
@@ -1106,7 +1108,7 @@ func (s *Server) handleSuspendUser(w http.ResponseWriter, r *http.Request, self 
 		mine := p.Authority == "" && (p.User == req.User || (p.UserName != "" && strings.EqualFold(p.UserName, req.User)))
 		if mine && p.ID != self.ID && mayOperate(self, p) && p.Suspended != req.Suspended {
 			suspended := req.Suspended
-			ops = append(ops, deviceOp(p.With(store.PeerUpdate{Suspended: &suspended})))
+			ops = append(ops, s.deviceOp(r.Context(), p.With(store.PeerUpdate{Suspended: &suspended})))
 		}
 	}
 	if !s.changeGate(w, r, self, ops) {

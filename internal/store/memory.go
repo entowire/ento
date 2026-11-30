@@ -1747,7 +1747,9 @@ func (m *Memory) PersonKeys(context.Context) ([]PersonKey, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := slices.Clone(m.personKeys)
-	slices.SortFunc(out, func(a, b PersonKey) int { return cmp.Or(strings.Compare(a.Subject, b.Subject), strings.Compare(a.Key, b.Key)) })
+	slices.SortFunc(out, func(a, b PersonKey) int {
+		return cmp.Or(strings.Compare(a.Subject, b.Subject), strings.Compare(a.Key, b.Key))
+	})
 	return out, nil
 }
 
