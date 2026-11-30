@@ -112,7 +112,7 @@ for i in 1 2 3; do
   [[ "$i" == 3 ]] && continue # down for the whole test: two of three sign
   "$bin" cosign run --network e2e.test --listen "127.0.0.1:$((5800 + i))" --state-dir "$work/cs-$i" > "$work/cs-$i.log" 2>&1 &
 done
-cosign=(--cosigners "$cs_urls" --cosigner-keys "$cs_keys")
+cosign=(--cosigners "$cs_urls" --cosigner-keys "$cs_keys" --enforce-signed)
 
 step "control node"
 "$bin" genkey > "$work/control.key"
@@ -725,6 +725,21 @@ if command -v swtpm >/dev/null; then
   agent a admin unbind "$id_b" >/dev/null || fail "unbind"
   grep -q "action=hwkey_unbound" "$work/control.log" || fail "the release is not audited"
 fi
+
+step "signed rights enforced (0.71): with one co-signer of three, nothing is signed, and A keeps its last map; once two sign again, it applies the new one"
+grep -q "signed rights are enforced: this device takes its rights from them alone" "$work/agent-a.log" || fail "A does not enforce its signed rights"
+opens b "$addr_a" 9090 || fail "B cannot open A:9090 before"
+sudo pkill -f -- "--state-dir $work/cs-1"
+pol_back="$(policy_id servers admins)"
+agent a admin disallow "$pol_back"
+for _ in $(seq 1 30); do grep -q "no signed rights, and this device takes its rights from them alone: not applied" "$work/agent-a.log" && break; sleep 1; done
+grep -q "no signed rights, and this device takes its rights from them alone: not applied" "$work/agent-a.log" || fail "A applied a map without signed rights"
+opens b "$addr_a" 9090 || fail "A applied the unsigned change: B no longer opens A:9090"
+"$bin" cosign run --network e2e.test --listen 127.0.0.1:5801 --state-dir "$work/cs-1" --peers "$cs_keys" >> "$work/cs-1.log" 2>&1 &
+for _ in $(seq 1 40); do opens b "$addr_a" 9090 || break; sleep 1; done
+opens b "$addr_a" 9090 && fail "A did not apply the signed rights once two co-signers signed again"
+agent a admin allow servers admins >/dev/null
+for _ in $(seq 1 30); do opens b "$addr_a" 9090 && break; sleep 1; done
 
 step "moved control node: it serves another endpoint, the old one is unreachable; B finds the new one in the network record"
 # The record as it will be published, with the new endpoint, served for _ento.e2e.test on the

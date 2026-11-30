@@ -236,7 +236,7 @@ func leafIdentity(l signed.Leaf) string {
 		return l.Kind + " " + v.Zone
 	case signed.KindPerson:
 		return l.Kind + " " + v.Subject
-	case signed.KindRoles:
+	case signed.KindRoles, signed.KindNetwork:
 		return l.Kind + " "
 	}
 	return l.Kind + " " + string(l.Body)
@@ -257,7 +257,7 @@ func needs(kind, what string) string {
 		return NeedsInvitation
 	case what == "removed" && (kind == signed.KindInvite || kind == signed.KindPosture):
 		return NeedsNothing
-	case kind == signed.KindRoles:
+	case kind == signed.KindRoles || kind == signed.KindNetwork:
 		return NeedsOwner
 	case kind == signed.KindSession && what == "removed":
 		return NeedsSessionEnd

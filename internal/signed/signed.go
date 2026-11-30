@@ -32,11 +32,12 @@ const (
 	KindRoute   = "route"
 	KindPerson  = "person"
 	KindInvite  = "invitation"
-	KindSetup   = "setup" // an op only (api.SetupOp): no leaf
-	KindRoles   = "roles" // the network's role groups (api.RolesLeaf): one leaf
-	KindName    = "name"  // a DNS record (api.NameLeaf)
-	KindZone    = "zone"  // a zone forwarded to name servers (api.ZoneLeaf)
-	KindPlain   = "plain" // an op only (api.PlainOp): a plain WireGuard peer added
+	KindSetup   = "setup"   // an op only (api.SetupOp): no leaf
+	KindRoles   = "roles"   // the network's role groups (api.RolesLeaf): one leaf
+	KindName    = "name"    // a DNS record (api.NameLeaf)
+	KindZone    = "zone"    // a zone forwarded to name servers (api.ZoneLeaf)
+	KindPlain   = "plain"   // an op only (api.PlainOp): a plain WireGuard peer added
+	KindNetwork = "network" // the network's settings (api.NetworkLeaf): one leaf
 )
 
 // SaltSize is the size of a leaf's salt.

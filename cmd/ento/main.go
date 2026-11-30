@@ -197,6 +197,7 @@ func controlCmd(ctx context.Context, args []string) (err error) {
 		dnsDomain := fs.String("dns-domain", "", "internal DNS: devices answer names in this domain (e.g. example.internal): each other's names, and those administrators add (ento admin dns); the same on every control node")
 		sessionIdle := fs.Duration("session-idle", 8*time.Hour, "with SSO: a device's person layer closes after this long without the person's traffic over the tunnel (0: never); its machine layer stays")
 		cosigners := fs.String("cosigners", "", "the network's co-signers (0.67, in shadow): their URLs, comma-separated (http://ADDR:PORT); the control nodes have them sign the network's rights, and give each device its part")
+		enforceSigned := fs.Bool("enforce-signed", false, "the network's signed rights tell its devices to take their rights from them alone (0.71; constitution 8.3): a device that saw it keeps to it until signed rights say otherwise")
 		cosignerKeys := fs.String("cosigner-keys", "", "the co-signers' keys (ento cosign key), comma-separated, one for each of --cosigners")
 		sessionMax := fs.Duration("session-max", 0, "with SSO: a device's person layer closes this long after it opened, even in use (0, the default: never)")
 		reopenServices := fs.String("reopen-services", strings.Join(control.DefaultReopenServices, ","), "sign-ins (PAM services) whose approval on another of the person's devices reopens a device's person layer, within 7 days of their last full sign-in on it")
@@ -350,7 +351,7 @@ func controlCmd(ctx context.Context, args []string) (err error) {
 		srv, err := control.Start(ctx, control.Config{Name: *name, PrivateKey: key, ListenPort: *port, DNSDomain: domain, RecordDomain: recDomain, Forwards: named, ForwardPeople: forwardPeople,
 			AttestationRevocations: *attestRevocations, AndroidApps: apps, ServiceNames: services,
 			Endpoint: *endpoint, Space: space, Store: st, Changes: changes, OIDC: oidc, NoGateways: splitList(*noGateways), AdminGroups: splitList(*adminGroups), OperatorGroups: splitList(*operatorGroups), ViewerGroups: splitList(*viewerGroups),
-			Cosigners: splitList(*cosigners), CosignerKeys: splitList(*cosignerKeys),
+			Cosigners: splitList(*cosigners), CosignerKeys: splitList(*cosignerKeys), EnforceSigned: *enforceSigned,
 			SessionIdle: *sessionIdle, SessionMax: *sessionMax, ReopenServices: splitList(*reopenServices), Hosts: parseHosts(*hosts), LinkForwards: forwards,
 			AdminUI: *adminUI, AdminUICert: *adminUICert, AdminUIKey: *adminUIKey, SignIn: signIn, ID: idCfg, Version: version, CloneResponse: *cloneResponse,
 			UpdatesDir: *updatesDir, Releases: *releases, UpdatesExcept: *updatesExcept})

@@ -441,6 +441,8 @@ type runner struct {
 	// lastSigned is the newest signed rights seen (rights.CheckSigned): older ones, and others with
 	// its count, are refused.
 	lastSigned *signed.Statement
+	// enforcing: the device takes its rights from its signed rights alone (enforce.go, 0.71).
+	enforcing, enforcingRead bool
 	// clockOffset: the control nodes' clock less the device's, from the last map (pair keys switch
 	// by theirs); pairTimer re-applies the map when a pair's next key is due.
 	plainNoted  bool // plain.go: said once that this device cannot carry its plain peers
@@ -633,6 +635,12 @@ func (a *runner) loop(ctx context.Context) error {
 		a.resolvePSK(true, ctl)
 		if nm.Version != a.version {
 			a.cfg.Logf("network map v%d from %q: %d peers (approved: %v)", nm.Version, ctl.Name, len(nm.Peers), nm.Self.Approved)
+		}
+		if enforced, ok := a.enforceSigned(nm); !ok {
+			sleepCtx(ctx, time.Second) // the map is not applied: the last one stays
+			continue
+		} else {
+			nm = enforced
 		}
 		a.heard()
 		if err := a.apply(nm); err != nil {

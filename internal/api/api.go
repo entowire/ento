@@ -452,6 +452,13 @@ type RolesLeaf struct {
 	OperatorPeople  []string `json:"operator_people"`
 }
 
+// NetworkLeaf is the network's settings that devices take from its signed rights (0.71): Enforce,
+// that they take their rights from them alone (constitution 8.3). A device that saw it on keeps
+// to it until signed rights say otherwise; changing it is the network owner's.
+type NetworkLeaf struct {
+	Enforce bool `json:"enforce,omitempty"`
+}
+
 // NameLeaf is a name the network's devices resolve to an address (0.70; ento admin dns add): a
 // right, as it sends their traffic there.
 type NameLeaf struct {

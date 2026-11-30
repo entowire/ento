@@ -35,88 +35,85 @@ func (p passed) Passes(id int64, checks []string) bool {
 	return true
 }
 
-// Check decides nm's peers' rights from nm.Rights and says where that differs from nm ("" when it
-// agrees, or nm has no rights): what each peer may open on the device (Peer.Accept), the routes and
-// exits each gateway offers it (Peer.Routes, Peer.Exits), and, as a gateway, the networks it serves
-// (Self.Routes, Self.Exit) and what each peer may open in them (Peer.RouteAccept); while a person is
-// signed in on it, what its machine layer alone may open and use (Peer.Machine, Peer.RouteMachine,
-// ExitOffer.Machine); and that every peer is in the map for a reason. Plain WireGuard peers and the
-// peers a gateway of theirs carries are left out of that last one.
-func Check(nm api.NetMap) string {
-	r := nm.Rights
-	if r == nil {
-		return ""
-	}
+// PeerDecision is what the device decides of one peer of its map: what it may open on the device,
+// what the device's machine layer alone may open on it (while a person is signed in), the routes
+// and exits it offers, what it may open behind the device as a gateway, and whether anything puts
+// it in the map at all.
+type PeerDecision struct {
+	Known        bool // its rights are known: without them nothing else is decided
+	Accept       []string
+	Machine      []string
+	Routes       []string
+	Exits        []api.ExitOffer
+	RouteAccept  []api.RouteRule
+	RouteMachine []api.RouteRule
+	Why          bool // a rule or a route puts it in the map
+}
+
+// Decision is the device's own decision of its map's rights, from r: each peer's (by key), and
+// the networks it serves as a gateway.
+type Decision struct {
+	Peers  map[string]PeerDecision
+	Served []string
+	Exit   bool
+}
+
+// Decide decides nm's peers' rights from r, as the control nodes do. Plain WireGuard peers and the
+// gateways that carry them, and every peer of a device that carries plain peers, are always in the
+// map for a reason (Why).
+func Decide(nm api.NetMap, r *api.MapRights) Decision {
+	d := Decision{Peers: map[string]PeerDecision{}}
 	rules := RulesOf(r.Rules)
 	ps := passed{0: r.Self.Passes}
 	self := Device{ID: 0, Groups: r.Self.Groups, PersonOn: r.Self.PersonOn}
 	machine := Device{ID: 0, Groups: r.Self.MachineGroups}
-	machineOn := nm.Self.PersonActive && r.Self.MachineApproved
-	var diffs []string
-	differ := func(host, what string, got, want []string) {
-		if !sameSet(got, want) {
-			diffs = append(diffs, fmt.Sprintf("%s: %s %s, the map %s", host, what, list(sorted(got)), list(sorted(want))))
-		}
-	}
-	// The networks the device serves as a gateway.
-	var served, servedWant []string
-	exit := false
+	personOn := nm.Self.PersonActive
+	machineOn := personOn && r.Self.MachineApproved
 	for _, rt := range r.Routes {
 		if rt.Gateway != "" {
 			continue
 		}
 		if rt.Exit {
-			exit = true
+			d.Exit = true
 		} else {
-			served = append(served, rt.Networks...)
+			d.Served = append(d.Served, rt.Networks...)
 		}
 	}
-	servedWant = nm.Self.Routes
-	differ("this device", "serves", served, servedWant)
-	if exit != nm.Self.Exit {
-		diffs = append(diffs, fmt.Sprintf("this device: exit %v, the map %v", exit, nm.Self.Exit))
-	}
-	carried := map[string]bool{} // gateways of the plain peers in the map
+	carried := map[string]bool{}
 	for _, p := range nm.Peers {
 		if p.Via != "" {
 			carried[p.Via] = true
 		}
 	}
 	for i, p := range nm.Peers {
-		d, ok := r.Peers[p.PublicKey]
+		dev, ok := r.Peers[p.PublicKey]
 		if !ok {
-			diffs = append(diffs, p.Hostname+": no rights")
+			d.Peers[p.PublicKey] = PeerDecision{}
 			continue
 		}
 		id := int64(i + 1)
-		ps[id] = d.Passes
-		peer := Device{ID: id, Groups: d.Groups, PersonOn: d.PersonOn}
-		differ(p.Hostname, "accept", Accept(self, peer, rules, ps), p.Accept)
-		if nm.Self.PersonActive {
-			var got []string
-			if r.Self.MachineApproved && Allowed(machine, peer, rules, ps) {
-				got = Accept(peer, machine, rules, ps)
-			}
-			differ(p.Hostname, "machine", got, p.Machine)
+		ps[id] = dev.Passes
+		peer := Device{ID: id, Groups: dev.Groups, PersonOn: dev.PersonOn}
+		pd := PeerDecision{Known: true, Accept: Accept(self, peer, rules, ps)}
+		if personOn && r.Self.MachineApproved && Allowed(machine, peer, rules, ps) {
+			pd.Machine = Accept(peer, machine, rules, ps)
 		}
-		var routes, exits, routeAccept, routeMachine, exitsWant, routeAcceptWant, routeMachineWant []string
 		for _, rt := range r.Routes {
 			switch rt.Gateway {
 			case p.PublicKey: // a route through this peer
 				if _, ok := RouteAccess(self, rt.Name, rules, ps); !ok {
 					continue
 				}
-				_, byMachine := RouteAccess(machine, rt.Name, rules, ps)
+				mports, byMachine := RouteAccess(machine, rt.Name, rules, ps)
 				byMachine = byMachine && machineOn
 				if rt.Exit {
-					exits = append(exits, fmt.Sprintf("%s default=%v machine=%v", rt.Name, rt.Default, byMachine))
+					pd.Exits = append(pd.Exits, api.ExitOffer{Route: rt.Name, Default: rt.Default, Machine: byMachine})
 					continue
 				}
-				routes = append(routes, rt.Networks...)
+				pd.Routes = append(pd.Routes, rt.Networks...)
 				if byMachine {
-					ports, _ := RouteAccess(machine, rt.Name, rules, ps)
 					for _, n := range rt.Networks {
-						routeMachine = append(routeMachine, n+" "+list(ports))
+						pd.RouteMachine = append(pd.RouteMachine, api.RouteRule{Network: n, Ports: mports})
 					}
 				}
 			case "": // a route the device serves: what this peer may open in it
@@ -129,29 +126,67 @@ func Check(nm api.NetMap) string {
 					nets = []string{"0.0.0.0/0"}
 				}
 				for _, n := range nets {
-					routeAccept = append(routeAccept, n+" "+list(ports))
+					pd.RouteAccept = append(pd.RouteAccept, api.RouteRule{Network: n, Ports: ports})
 				}
 			}
 		}
-		for _, e := range p.Exits {
-			exitsWant = append(exitsWant, fmt.Sprintf("%s default=%v machine=%v", e.Route, e.Default, e.Machine))
-		}
-		for _, rr := range p.RouteAccept {
-			routeAcceptWant = append(routeAcceptWant, rr.Network+" "+list(rr.Ports))
-		}
-		for _, rr := range p.RouteMachine {
-			routeMachineWant = append(routeMachineWant, rr.Network+" "+list(rr.Ports))
-		}
-		differ(p.Hostname, "routes", routes, p.Routes)
-		differ(p.Hostname, "exits", exits, exitsWant)
-		differ(p.Hostname, "route accept", routeAccept, routeAcceptWant)
-		if nm.Self.PersonActive {
-			differ(p.Hostname, "route machine", routeMachine, routeMachineWant)
-		}
-		// Why the peer is in the map at all.
-		why := Allowed(self, peer, rules, ps) || len(routes) > 0 || len(exits) > 0 || len(routeAccept) > 0 ||
+		pd.Why = Allowed(self, peer, rules, ps) || len(pd.Routes) > 0 || len(pd.Exits) > 0 || len(pd.RouteAccept) > 0 ||
 			p.Via != "" || carried[p.PublicKey] || len(nm.Self.Plain) > 0
-		if !why {
+		d.Peers[p.PublicKey] = pd
+	}
+	return d
+}
+
+// Check decides nm's peers' rights from nm.Rights and says where that differs from nm ("" when it
+// agrees, or nm has no rights): what each peer may open on the device (Peer.Accept), the routes and
+// exits each gateway offers it (Peer.Routes, Peer.Exits), and, as a gateway, the networks it serves
+// (Self.Routes, Self.Exit) and what each peer may open in them (Peer.RouteAccept); while a person is
+// signed in on it, what its machine layer alone may open and use (Peer.Machine, Peer.RouteMachine,
+// ExitOffer.Machine); and that every peer is in the map for a reason.
+func Check(nm api.NetMap) string {
+	if nm.Rights == nil {
+		return ""
+	}
+	d := Decide(nm, nm.Rights)
+	var diffs []string
+	differ := func(host, what string, got, want []string) {
+		if !sameSet(got, want) {
+			diffs = append(diffs, fmt.Sprintf("%s: %s %s, the map %s", host, what, list(sorted(got)), list(sorted(want))))
+		}
+	}
+	differ("this device", "serves", d.Served, nm.Self.Routes)
+	if d.Exit != nm.Self.Exit {
+		diffs = append(diffs, fmt.Sprintf("this device: exit %v, the map %v", d.Exit, nm.Self.Exit))
+	}
+	exits := func(es []api.ExitOffer) []string {
+		var out []string
+		for _, e := range es {
+			out = append(out, fmt.Sprintf("%s default=%v machine=%v", e.Route, e.Default, e.Machine))
+		}
+		return out
+	}
+	rules := func(rs []api.RouteRule) []string {
+		var out []string
+		for _, r := range rs {
+			out = append(out, r.Network+" "+list(r.Ports))
+		}
+		return out
+	}
+	for _, p := range nm.Peers {
+		pd := d.Peers[p.PublicKey]
+		if !pd.Known {
+			diffs = append(diffs, p.Hostname+": no rights")
+			continue
+		}
+		differ(p.Hostname, "accept", pd.Accept, p.Accept)
+		if nm.Self.PersonActive {
+			differ(p.Hostname, "machine", pd.Machine, p.Machine)
+			differ(p.Hostname, "route machine", rules(pd.RouteMachine), rules(p.RouteMachine))
+		}
+		differ(p.Hostname, "routes", pd.Routes, p.Routes)
+		differ(p.Hostname, "exits", exits(pd.Exits), exits(p.Exits))
+		differ(p.Hostname, "route accept", rules(pd.RouteAccept), rules(p.RouteAccept))
+		if !pd.Why {
 			diffs = append(diffs, p.Hostname+": in the map, but no rule or route puts it there")
 		}
 	}
@@ -181,4 +216,28 @@ func list(ports []string) string {
 		return "nothing"
 	}
 	return strings.Join(ports, ",")
+}
+
+// Enforce makes nm what the signed rights r allow (constitution 8.3, 0.71): every peer's rights
+// are the device's own decision from r, a peer r does not put in the map is left out, the networks
+// the device serves are r's, and its person's rights only while r has them signed in on it. The
+// control nodes can still leave a peer or a right out (that only takes away); they add nothing.
+// A gateway's plain WireGuard peers and the DNS names are the map's still.
+func Enforce(nm api.NetMap, r api.MapRights) api.NetMap {
+	nm.Self.PersonActive = nm.Self.PersonActive && r.Self.PersonOn
+	d := Decide(nm, &r)
+	peers := make([]api.Peer, 0, len(nm.Peers))
+	for _, p := range nm.Peers {
+		pd := d.Peers[p.PublicKey]
+		if !pd.Known || !pd.Why {
+			continue
+		}
+		p.Accept, p.Machine, p.Routes, p.Exits = pd.Accept, pd.Machine, pd.Routes, pd.Exits
+		p.RouteAccept, p.RouteMachine = pd.RouteAccept, pd.RouteMachine
+		peers = append(peers, p)
+	}
+	nm.Peers = peers
+	nm.Self.Routes, nm.Self.Exit = d.Served, d.Exit
+	nm.Rights = &r
+	return nm
 }

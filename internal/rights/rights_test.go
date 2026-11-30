@@ -165,3 +165,29 @@ func TestCheckRoutes(t *testing.T) {
 		t.Fatalf("got %q", d)
 	}
 }
+
+func TestEnforce(t *testing.T) {
+	nm := api.NetMap{
+		Self: api.Self{PersonActive: true},
+		Peers: []api.Peer{
+			{PublicKey: "k1", Hostname: "laptop", Accept: []string{"all"}}, // the map lets it open everything
+			{PublicKey: "k2", Hostname: "printer"},                          // no signed rule puts it there
+			{PublicKey: "k3", Hostname: "stranger"},                         // not in the signed rights
+		},
+	}
+	r := api.MapRights{
+		Self: api.RightsDevice{Groups: []string{"device:servers"}},
+		Peers: map[string]api.RightsDevice{
+			"k1": {Groups: []string{"device:laptops"}},
+			"k2": {Groups: []string{"device:printers"}},
+		},
+		Rules: []api.RightsRule{{Source: "device:laptops", Destination: "device:servers", OneWay: true, Ports: []string{"tcp/22"}}},
+	}
+	got := Enforce(nm, r)
+	if len(got.Peers) != 1 || got.Peers[0].Hostname != "laptop" || !slices.Equal(got.Peers[0].Accept, []string{"tcp/22"}) {
+		t.Fatalf("enforced: %+v", got.Peers)
+	}
+	if got.Self.PersonActive {
+		t.Fatal("a person the signed rights do not have signed in keeps their rights")
+	}
+}

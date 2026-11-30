@@ -555,6 +555,18 @@ until invitations carry them) and checks every later signed map against those: a
 others is said ("the map names other co-signers' keys than this device keeps"). Handing over to
 new keys, which a majority of the old ones would sign, is not built yet.
 
+**Enforced (0.71).** A network's signed rights carry its settings (a `network` leaf: `enforce`,
+from the control nodes' `--enforce-signed`; changing it is the owner's). A device that sees
+`enforce` in signed rights it verified keeps to it (`enforce` in its state directory) until signed
+rights say otherwise, and from then on takes its rights from them alone: each map becomes what they
+allow (`rights.Enforce`: every peer's rights are its own decision from them, a peer they do not put
+in the map is left out, its person's rights only while they have them signed in), and a map without
+signed rights, or whose signatures or leaves do not hold, is not applied: the last one stays. The
+control nodes can still leave a peer or a right out, which only takes away. A gateway's plain
+WireGuard peers and DNS names are still the map's. Control nodes ask the co-signers again every
+10 s while a majority has not signed the rights, so a co-signer that was down is caught up without
+waiting for the next change.
+
 ## Policies
 
 What the rules decide (who is in whose map, what one may open on the other, what a route lets

@@ -65,6 +65,9 @@ type Config struct {
 	// signedrights.go): the control nodes have them sign the network's rights, in shadow.
 	Cosigners    []string
 	CosignerKeys []string
+	// EnforceSigned (0.71): the network's signed rights say its devices take their rights from them
+	// alone (api.NetworkLeaf.Enforce); a device that saw it keeps to it.
+	EnforceSigned bool
 
 	// CloneResponse is what a check-in that suspects a copied identity does (checkin.go): CloneAuto
 	// (default: suspend devices bound to a person by single sign-on, report others), CloneSuspend,

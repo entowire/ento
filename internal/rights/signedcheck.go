@@ -2,6 +2,7 @@ package rights
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -11,32 +12,32 @@ import (
 	"entowire.com/ento/internal/signed"
 )
 
-// CheckSigned checks the device's part of its network's signed rights (nm.Signed, 0.67): a majority
-// of the co-signers signed it, it is not older than last (nil: none seen) nor another with its
-// count, each leaf belongs to the signed root, and the rights its leaves hold are those of
-// nm.Rights. It returns where they differ ("" when they agree, or nm has no signed rights) and the
-// statement to keep as the newest seen (nil when the signatures do not hold). The device is the one
-// at its map's address (nm.Self.Address): its key may be changing (a hardware key's daily change).
-func CheckSigned(nm api.NetMap, last *signed.Statement) (string, *signed.Statement) {
+// SignedRights verifies the device's part of its network's signed rights (nm.Signed): a majority
+// of the co-signers signed it, not older than last (nil: none seen) nor another with its count, and
+// each leaf belongs to the signed root. It returns the rights its leaves hold (the device itself is
+// the one at its map's address, as its key may be changing: a hardware key's daily change), the
+// network's settings among them, the statement to keep as the newest seen, and what is wrong with
+// any leaf. err: the signatures do not hold, nothing of it counts.
+func SignedRights(nm api.NetMap, last *signed.Statement) (got api.MapRights, net api.NetworkLeaf, st *signed.Statement, problems []string, err error) {
 	sr := nm.Signed
-	if sr == nil || nm.Rights == nil {
-		return "", nil
+	if sr == nil {
+		return got, net, nil, nil, errors.New("no signed rights")
 	}
-	st := sr.Signed.Statement
-	if err := signed.Verify(sr.Signed, st.Network, sr.Keys, last); err != nil {
-		return "signed rights: " + err.Error(), nil
+	stmt := sr.Signed.Statement
+	if err := signed.Verify(sr.Signed, stmt.Network, sr.Keys, last); err != nil {
+		return got, net, nil, nil, err
 	}
+	st = &stmt
 	if len(sr.Leaves) != len(sr.Proofs) {
-		return fmt.Sprintf("signed rights %d: %d leaves, %d proofs", st.Count, len(sr.Leaves), len(sr.Proofs)), &st
+		return got, net, st, []string{fmt.Sprintf("%d leaves, %d proofs", len(sr.Leaves), len(sr.Proofs))}, nil
 	}
-	var diffs []string
-	got := api.MapRights{Peers: map[string]api.RightsDevice{}}
+	got = api.MapRights{Peers: map[string]api.RightsDevice{}}
 	devices := map[string]api.DeviceLeaf{}
 	sessions := map[string]*api.SessionLeaf{}
 	postures := map[string]*api.PostureLeaf{}
 	for i, l := range sr.Leaves {
-		if !signed.Belongs(l, sr.Proofs[i], st.Root) {
-			diffs = append(diffs, fmt.Sprintf("a %s leaf that is not in the signed rights", l.Kind))
+		if !signed.Belongs(l, sr.Proofs[i], stmt.Root) {
+			problems = append(problems, fmt.Sprintf("a %s leaf that is not in the signed rights", l.Kind))
 			continue
 		}
 		var err error
@@ -66,11 +67,13 @@ func CheckSigned(nm api.NetMap, last *signed.Statement) (string, *signed.Stateme
 			if err = json.Unmarshal(l.Body, &r); err == nil {
 				got.Routes = append(got.Routes, r)
 			}
+		case signed.KindNetwork:
+			err = json.Unmarshal(l.Body, &net)
 		default:
 			err = fmt.Errorf("unknown kind %q", l.Kind)
 		}
 		if err != nil {
-			diffs = append(diffs, "an unreadable leaf: "+err.Error())
+			problems = append(problems, "an unreadable leaf: "+err.Error())
 		}
 	}
 	selfKey := ""
@@ -84,18 +87,33 @@ func CheckSigned(nm api.NetMap, last *signed.Statement) (string, *signed.Stateme
 			got.Routes[i].Gateway = ""
 		}
 	}
-	self := false
+	if selfKey == "" {
+		problems = append(problems, "this device: not signed")
+	}
 	for k, d := range devices {
 		if k == selfKey {
-			got.Self, self = Compose(d, sessions[k], postures[k], true), true
+			got.Self = Compose(d, sessions[k], postures[k], true)
 		} else {
 			got.Peers[k] = Compose(d, sessions[k], postures[k], false)
 		}
 	}
+	return got, net, st, problems, nil
+}
+
+// CheckSigned checks the device's part of its network's signed rights (SignedRights) and that the
+// rights its leaves hold are those of nm.Rights. It returns where they differ ("" when they agree,
+// or nm has no signed rights) and the statement to keep as the newest seen (nil when the signatures
+// do not hold).
+func CheckSigned(nm api.NetMap, last *signed.Statement) (string, *signed.Statement) {
+	if nm.Signed == nil || nm.Rights == nil {
+		return "", nil
+	}
+	got, _, st, diffs, err := SignedRights(nm, last)
+	if err != nil {
+		return "signed rights: " + err.Error(), nil
+	}
 	want := nm.Rights
-	if !self {
-		diffs = append(diffs, "this device: not signed")
-	} else if !sameJSON(got.Self, want.Self) {
+	if !slices.Contains(diffs, "this device: not signed") && !sameJSON(got.Self, want.Self) {
 		diffs = append(diffs, "this device: signed otherwise")
 	}
 	for k, d := range want.Peers {
@@ -123,7 +141,7 @@ func CheckSigned(nm api.NetMap, last *signed.Statement) (string, *signed.Stateme
 	if d != "" {
 		d = fmt.Sprintf("signed rights %d: %s", st.Count, d)
 	}
-	return d, &st
+	return d, st
 }
 
 func sameJSON(a, b any) bool {

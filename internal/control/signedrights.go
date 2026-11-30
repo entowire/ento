@@ -45,6 +45,8 @@ type signedState struct {
 	// base is the last rights a majority signed, with their leaves, for a co-signer that is behind
 	// (cosign.Proposal.Base).
 	base *cosign.Base
+	// tried is when the co-signers were last asked to sign.
+	tried time.Time
 }
 
 // leafIDs: a device by key, a rule by its form, a route by name.
@@ -86,12 +88,17 @@ func (s *Server) rightsSaltKey(ctx context.Context) ([]byte, error) {
 func (s *Server) signedRights(ctx context.Context, version int64) (*signedState, error) {
 	st := &s.signedSt
 	st.mu.Lock()
-	if st.tree != nil && st.version == version {
+	// The same version's rights are made once, and asked to be signed again, at most every 10 s,
+	// while a majority has not signed them (a co-signer that was down is back).
+	if st.tree != nil && st.version == version && (st.signed != nil || time.Since(st.tried) < 10*time.Second) {
 		return st, nil
 	}
-	if err := s.makeLeaves(ctx, st); err != nil {
-		st.mu.Unlock()
-		return nil, err
+	st.tried = time.Now()
+	if st.tree == nil || st.version != version {
+		if err := s.makeLeaves(ctx, st); err != nil {
+			st.mu.Unlock()
+			return nil, err
+		}
 	}
 	st.version = version
 	root := st.tree.Root()
@@ -248,6 +255,9 @@ func (s *Server) makeLeaves(ctx context.Context, st *signedState) error {
 	if err := add("roles", signed.KindRoles, s.rolesLeaf()); err != nil {
 		return err
 	}
+	if err := add("network", signed.KindNetwork, api.NetworkLeaf{Enforce: s.cfg.EnforceSigned}); err != nil {
+		return err
+	}
 	records, err := s.cfg.Store.DNSRecords(ctx)
 	if err != nil {
 		return err
@@ -308,7 +318,7 @@ func (s *Server) addSigned(ctx context.Context, nm *api.NetMap, self store.Peer)
 		return nil
 	}
 	selfKey := self.PublicKey.String()
-	var ids []string
+	ids := []string{"network"}
 	for _, k := range append([]string{selfKey}, mapKeys(nm.Rights.Peers)...) {
 		ids = append(ids, deviceLeafID(k), sessionLeafID(k), postureLeafID(k))
 	}
