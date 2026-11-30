@@ -2020,3 +2020,83 @@ func TestPlainPeerStore(t *testing.T) {
 		})
 	}
 }
+
+func TestRightsCount(t *testing.T) {
+	for name, open := range backends(t) {
+		t.Run(name, func(t *testing.T) {
+			s := open(t)
+			ctx := context.Background()
+			before, _ := s.Version(ctx)
+			for i, c := range []struct {
+				root string
+				want uint64
+			}{{"a", 1}, {"a", 1}, {"b", 2}, {"b", 2}, {"a", 3}, {"", 4}} {
+				if n, err := s.RightsCount(ctx, []byte(c.root)); err != nil || n != c.want {
+					t.Fatalf("%d: root %q: %d %v, want %d", i, c.root, n, err, c.want)
+				}
+			}
+			if after, _ := s.Version(ctx); after != before {
+				t.Fatalf("counting signed rights is no change of the network: version %d -> %d", before, after)
+			}
+		})
+	}
+}
+
+func TestPersonKeys(t *testing.T) {
+	for name, open := range backends(t) {
+		t.Run(name, func(t *testing.T) {
+			s := open(t)
+			ctx := context.Background()
+			v0, _ := s.Version(ctx)
+			k := PersonKey{Subject: "sub-ann", Name: "ann@example.com", Key: "ssh-ed25519 AAAA", CreatedAt: time.Now().UTC().Truncate(time.Second), CreatedBy: "admin"}
+			if err := s.AddPersonKey(ctx, k); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.AddPersonKey(ctx, k); !errors.Is(err, ErrExists) {
+				t.Fatalf("twice: %v", err)
+			}
+			if err := s.AddPersonKey(ctx, PersonKey{Subject: "sub-bob", Name: "bob", Key: "ssh-ed25519 AAAA", CreatedAt: k.CreatedAt}); err != nil {
+				t.Fatalf("the same key for another person: %v", err)
+			}
+			ks, err := s.PersonKeys(ctx)
+			if err != nil || len(ks) != 2 || ks[0].Subject != "sub-ann" || !ks[0].CreatedAt.Equal(k.CreatedAt) || ks[0].Name != k.Name {
+				t.Fatalf("listed: %+v %v", ks, err)
+			}
+			if err := s.DeletePersonKey(ctx, "sub-ann", k.Key); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.DeletePersonKey(ctx, "sub-ann", k.Key); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("gone: %v", err)
+			}
+			if v, _ := s.Version(ctx); v < v0+3 {
+				t.Fatalf("keys are rights: version %d -> %d", v0, v)
+			}
+		})
+	}
+}
+
+func TestSignedChanges(t *testing.T) {
+	for name, open := range backends(t) {
+		t.Run(name, func(t *testing.T) {
+			s := open(t)
+			ctx := context.Background()
+			now := time.Now()
+			v0, _ := s.Version(ctx)
+			for i, at := range []time.Time{now.Add(-2 * time.Hour), now.Add(-time.Minute), now} {
+				if err := s.AddSignedChange(ctx, at, []byte{byte(i)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := s.SignedChanges(ctx, now.Add(-time.Hour))
+			if err != nil || len(got) != 2 || got[0][0] != 1 || got[1][0] != 2 {
+				t.Fatalf("since an hour: %v %v", got, err)
+			}
+			if got, _ := s.SignedChanges(ctx, now.Add(-3*time.Hour)); len(got) != 2 {
+				t.Fatalf("an older one is forgotten: %v", got)
+			}
+			if v, _ := s.Version(ctx); v != v0 {
+				t.Fatalf("keeping a signed change is no change of the network: %d -> %d", v0, v)
+			}
+		})
+	}
+}

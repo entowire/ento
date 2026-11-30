@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 
+	"entowire.com/ento/internal/api"
 	"entowire.com/ento/internal/store"
 )
 
@@ -25,6 +26,9 @@ type Here interface {
 	// ID token and a refresh token. then is what the sign-in was for (Goal.Then; "": the device
 	// alone); next is where the browser goes once done ("": it stays, and says so).
 	HereSignedIn(r *http.Request, person store.IDPerson, idToken, refreshToken, then string) (next string, err error)
+	// HereStatement is what a passkey's sign-in on the device r comes from commits to (0.69): the
+	// network, the device's key, a nonce, the time. ok false: none (the sign-in commits to nothing).
+	HereStatement(r *http.Request) (st api.SessionStatement, ok bool)
 }
 
 // HerePath is the device's own sign-in page.

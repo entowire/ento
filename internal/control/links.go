@@ -646,7 +646,9 @@ func (s *Server) handleLinkCredential(w http.ResponseWriter, r *http.Request, se
 		s.respondStoreErr(w, err)
 		return
 	}
-	inLink := func(g string) bool { return slices.ContainsFunc(l.Groups, func(lg string) bool { return hasGroup([]string{g}, lg) }) }
+	inLink := func(g string) bool {
+		return slices.ContainsFunc(l.Groups, func(lg string) bool { return hasGroup([]string{g}, lg) })
+	}
 	if !slices.ContainsFunc(self.Groups, inLink) {
 		// A device whose person may join but has no session open on it (it ended: idle, logout,
 		// a new boot) asks as its agent keeps the link up; said so, since that is routine and a

@@ -234,7 +234,7 @@ func (o *oidcProvider) postForm(ctx context.Context, endpoint string, form url.V
 }
 
 // start begins a device login for a peer and polls the token endpoint in the background.
-func (o *oidcProvider) start(ctx context.Context, peerID int64, onDone func(claims idClaims, refreshToken string) error) (api.LoginStart, error) {
+func (o *oidcProvider) start(ctx context.Context, peerID int64, extra url.Values, onDone func(claims idClaims, refreshToken string) error) (api.LoginStart, error) {
 	d, err := o.discover(ctx)
 	if err != nil {
 		return api.LoginStart{}, err
@@ -249,11 +249,18 @@ func (o *oidcProvider) start(ctx context.Context, peerID int64, onDone func(clai
 		Error                   string `json:"error"`
 	}
 	scope := o.scopes(d)
-	code, err := o.postForm(ctx, d.DeviceAuthorizationEndpoint, url.Values{"scope": {scope}}, &auth)
+	form := func(scope string) url.Values {
+		f := url.Values{"scope": {scope}}
+		for k, v := range extra {
+			f[k] = v
+		}
+		return f
+	}
+	code, err := o.postForm(ctx, d.DeviceAuthorizationEndpoint, form(scope), &auth)
 	if err == nil && code == http.StatusBadRequest && auth.Error == "invalid_scope" && strings.HasSuffix(scope, " offline_access") {
 		// The provider offers offline tokens, but not to this client: an ordinary refresh token,
 		// which may end with the user's browser session there.
-		code, err = o.postForm(ctx, d.DeviceAuthorizationEndpoint, url.Values{"scope": {strings.TrimSuffix(scope, " offline_access")}}, &auth)
+		code, err = o.postForm(ctx, d.DeviceAuthorizationEndpoint, form(strings.TrimSuffix(scope, " offline_access")), &auth)
 	}
 	if err != nil {
 		return api.LoginStart{}, err
@@ -282,7 +289,7 @@ func (o *oidcProvider) start(ctx context.Context, peerID int64, onDone func(clai
 // is worth nothing without the verifier, which stays here. A link sent to someone else ends in
 // their own app, whose device did not start it: refused. loginHint names the person who was
 // signed in on the device, if anyone.
-func (o *oidcProvider) startApp(ctx context.Context, peerID int64, redirect, loginHint string) (api.LoginStart, error) {
+func (o *oidcProvider) startApp(ctx context.Context, peerID int64, redirect, loginHint string, extra url.Values) (api.LoginStart, error) {
 	d, err := o.discover(ctx)
 	if err != nil {
 		return api.LoginStart{}, err
@@ -298,6 +305,9 @@ func (o *oidcProvider) startApp(ctx context.Context, peerID int64, redirect, log
 		"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"}}
 	if loginHint != "" {
 		q.Set("login_hint", loginHint)
+	}
+	for k, v := range extra {
+		q[k] = v
 	}
 	sep := "?"
 	if strings.Contains(d.AuthorizationEndpoint, "?") {

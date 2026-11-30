@@ -3,6 +3,13 @@
 // calls that act with a device's rights are also signed with its key (package reqsig).
 package api
 
+import (
+	"crypto/sha256"
+	"encoding/json"
+
+	"entowire.com/ento/internal/signed"
+)
+
 // Paths of the control API (served on every control node's overlay address, port 80).
 const (
 	PathRedeem = "/v1/redeem"
@@ -19,6 +26,10 @@ const (
 	PathDNS         = "/v1/admin/dns"
 	PathDNSRecords  = "/v1/admin/dns/records"
 	PathDNSForwards = "/v1/admin/dns/forwards"
+	// PathPersonKeys: the SSH keys people sign changes of rights with (0.69; constitution 2.1, 8.4;
+	// admins): GET lists them ([]PersonKey), POST adds one (AddPersonKeyRequest → PersonKey), DELETE
+	// removes one (AddPersonKeyRequest).
+	PathPersonKeys = "/v1/admin/person-keys"
 	// PathDNSDomain sets or changes the domain (PUT DNSDomain, admins, 0.55).
 	PathDNSDomain = "/v1/admin/dns/domain"
 	// PathCheckIn: a device's check-in (CheckInRequest → CheckInResponse), signed with its key.
@@ -257,6 +268,223 @@ type NetMap struct {
 	// first step towards rights only the co-signers sign (constitution 8.3). It changes nothing the
 	// device does.
 	Rights *MapRights `json:"rights,omitempty"`
+	// Signed (0.67) is this device's part of the rights its network's co-signers signed (package
+	// signed): the statement with their signatures, the leaves its rights are decided from (the
+	// device, the peers in its map, the rules that name it, the routes through it or them), each with
+	// the proof that it belongs to the signed root. For now the device compares them with Rights and
+	// says where they differ, and uses nothing of them; Keys are the co-signers' keys as the control
+	// nodes say, until devices take them from their invitation (constitution 8.5).
+	Signed *SignedRights `json:"signed,omitempty"`
+}
+
+// PersonKey is an SSH key a person signs changes of rights with: their subject, the name they had
+// when it was added, the key (type and key), and whether it is on a hardware key (sk-...; one in a
+// file signs for anything that reads the file, Warning says so).
+type PersonKey struct {
+	Person    string `json:"person"`
+	Name      string `json:"name"`
+	Key       string `json:"key"`
+	Hardware  bool   `json:"hardware"`
+	CreatedAt string `json:"created_at,omitempty"`
+	CreatedBy string `json:"created_by,omitempty"`
+	Warning   string `json:"warning,omitempty"`
+}
+
+// AddPersonKeyRequest names a person (their e-mail, user name or subject, as a device they signed
+// in on knows them) and a key (an authorized_keys line).
+type AddPersonKeyRequest struct {
+	Person string `json:"person"`
+	Key    string `json:"key"`
+}
+
+// A Change of rights a person signs (0.69; constitution 8.4): on which network, from which device
+// (its WireGuard key), by whom (their subject), what (Ops), and when, with a nonce so that it is
+// signed once. Its JSON is what is signed (package sshsig, ChangeNamespace).
+type Change struct {
+	Network string     `json:"network"`
+	Device  string     `json:"device"`
+	Person  string     `json:"person"`
+	Ops     []ChangeOp `json:"ops"`
+	Time    int64      `json:"time"` // Unix seconds
+	Nonce   string     `json:"nonce"`
+}
+
+// ChangeOp is one change of a leaf of the signed rights (package signed): ChangeSet makes it the
+// leaf of Kind whose body is Body (a DeviceLeaf, a RightsRule, ...: added, or changed into it),
+// ChangeRemove removes the leaf Body is about (its identity: a device's key, a rule's form, a
+// route's name, ...).
+type ChangeOp struct {
+	Op   string          `json:"op"`
+	Kind string          `json:"kind"`
+	Body json.RawMessage `json:"body"`
+}
+
+// Ops of a ChangeOp.
+const (
+	ChangeSet    = "set"
+	ChangeRemove = "remove"
+)
+
+// NewChangeOp is the op of a leaf of kind whose body is v.
+func NewChangeOp(op, kind string, v any) ChangeOp {
+	b, _ := json.Marshal(v)
+	return ChangeOp{Op: op, Kind: kind, Body: b}
+}
+
+// ChangeNamespace is the namespace a person's SSH key signs changes in.
+const ChangeNamespace = "ento-change"
+
+// Headers of a change of rights (0.69): a request with HeaderChange "prepare" is checked and
+// answered with the change it would make (ChangeToSign), not made; one with HeaderChangeSignature
+// (base64 of SignedChange's JSON) is made only if the signature holds, and the signed change is
+// kept for the co-signers. A request with neither is made unsigned (until the co-signers refuse
+// such changes).
+const (
+	HeaderChange          = "Ento-Change"
+	HeaderChangeSignature = "Ento-Change-Signature"
+)
+
+// ChangeToSign is the answer to a prepared request: the change, and the SSH keys the person signed
+// in on the device signs with (PersonKey.Key).
+type ChangeToSign struct {
+	Change Change   `json:"change"`
+	Keys   []string `json:"keys"`
+}
+
+// SignedChange is a change with the person's signature (armored, package sshsig).
+type SignedChange struct {
+	Change    Change `json:"change"`
+	Signature string `json:"signature"`
+}
+
+// SignedRights is a device's part of its network's signed rights (NetMap.Signed).
+type SignedRights struct {
+	Signed signed.Signed   `json:"signed"`
+	Keys   []string        `json:"keys"`
+	Leaves []signed.Leaf   `json:"leaves"`
+	Proofs [][]signed.Step `json:"proofs"`
+}
+
+// The leaves of signed rights (package signed), each changed by one authority (0.68): a device
+// (DeviceLeaf: what an administrator gives it), the person signed in on one (SessionLeaf: a sign-in
+// opens it, its limits end it), the posture checks one passes (PostureLeaf: its reports), a rule
+// (RightsRule), a route (RightsRoute, its gateway always by key). A device's rights are composed of
+// its leaves (rights.Compose).
+type DeviceLeaf struct {
+	Key       string   `json:"key"`
+	Address   string   `json:"address"`
+	Groups    []string `json:"groups,omitempty"`
+	Approved  bool     `json:"approved,omitempty"`
+	Suspended bool     `json:"suspended,omitempty"`
+	// Invitation is the key of the invitation it joined with (InvitationLeaf.Key; none before 0.69).
+	Invitation string `json:"invitation,omitempty"`
+}
+
+// InvitationLeaf is an invitation that can still be used (0.69): its key, what it gives the device
+// that joins with it, and until when (Unix seconds). Its op (ChangeOp) is an InvitationOp: its key
+// comes from its secret, made when it is.
+type InvitationLeaf struct {
+	Key     string   `json:"key"`
+	Groups  []string `json:"groups,omitempty"`
+	Approve bool     `json:"approve,omitempty"`
+	Admin   bool     `json:"admin,omitempty"`
+	Expires int64    `json:"expires"`
+}
+
+// RolesLeaf is the network's role groups (0.69): the device groups and people groups that make
+// full administration and operation (constitution 4.1, as its control nodes name them). The
+// co-signers check roles with them.
+type RolesLeaf struct {
+	AdminDevices    []string `json:"admin_devices"`
+	OperatorDevices []string `json:"operator_devices"`
+	AdminPeople     []string `json:"admin_people"`
+	OperatorPeople  []string `json:"operator_people"`
+}
+
+// SetupOp is what an administrator signs of a setup link (0.69): the person who may add a passkey
+// with it, by e-mail, and for how long (seconds from the change's time).
+type SetupOp struct {
+	Email string `json:"email"`
+	TTL   int64  `json:"ttl"`
+}
+
+// InvitationOp is what an administrator signs of an invitation: what it gives, and for how long
+// (seconds from the change's time).
+type InvitationOp struct {
+	Groups  []string `json:"groups,omitempty"`
+	Approve bool     `json:"approve,omitempty"`
+	Admin   bool     `json:"admin,omitempty"`
+	TTL     int64    `json:"ttl"`
+}
+
+// SessionLeaf is a person signed in on a device with their rights: their subject at the identity
+// provider and their people groups.
+type SessionLeaf struct {
+	Device string   `json:"device"`
+	Person string   `json:"person,omitempty"`
+	Groups []string `json:"groups,omitempty"`
+}
+
+// PersonLeaf is a person's keys (0.69): the SSH keys they sign changes of rights with, by their
+// subject. Devices get none of them: the co-signers check people's signatures.
+type PersonLeaf struct {
+	Subject string `json:"subject"`
+	// Email, Groups and Disabled: the person at the control nodes' own identity provider (0.69):
+	// their sessions take those groups; one disabled has none.
+	Email    string   `json:"email,omitempty"`
+	Groups   []string `json:"groups,omitempty"`
+	Disabled bool     `json:"disabled,omitempty"`
+	Keys     []string `json:"keys,omitempty"`
+	// Passkeys are the passkeys they sign in with at the control nodes' identity provider (0.69):
+	// what the co-signers check a sign-in's assertion against (SessionProof).
+	Passkeys []PasskeyKey `json:"passkeys,omitempty"`
+}
+
+// PasskeyKey is a passkey's credential ID (base64url), public key (COSE, base64url) and relying
+// party (the identity provider's name, whose origins it signs for).
+type PasskeyKey struct {
+	ID   string `json:"id"`
+	Key  string `json:"key"`
+	RPID string `json:"rp_id"`
+}
+
+// SessionStatement is what a sign-in on a device commits to (0.69): the network, the device's key,
+// a nonce and the time (Unix seconds). Its challenge (SessionChallenge) is the passkey's.
+type SessionStatement struct {
+	Network string `json:"network"`
+	Device  string `json:"device"`
+	Nonce   string `json:"nonce"`
+	Time    int64  `json:"time"`
+}
+
+// SessionChallenge is the WebAuthn challenge of a sign-in that commits to s.
+func SessionChallenge(s SessionStatement) []byte {
+	b, _ := json.Marshal(s)
+	h := sha256.Sum256(append([]byte("ento sign-in v1\x00"), b...))
+	return h[:]
+}
+
+// SessionProof is a sign-in's statement with the passkey's assertion of it (base64url, as WebAuthn
+// gives them): the co-signers count the session it opens only when the person's passkey signed it.
+type SessionProof struct {
+	Statement         SessionStatement `json:"statement"`
+	Credential        string           `json:"credential"`
+	ClientDataJSON    string           `json:"client_data_json"`
+	AuthenticatorData string           `json:"authenticator_data"`
+	Signature         string           `json:"signature"`
+}
+
+// Kept is what control nodes keep for the co-signers (0.69): a change a person signed, or a
+// sign-in's proof.
+type Kept struct {
+	Change  *SignedChange `json:"change,omitempty"`
+	Session *SessionProof `json:"session,omitempty"`
+}
+
+// PostureLeaf is the posture checks a device passes, among those the rules name.
+type PostureLeaf struct {
+	Device string   `json:"device"`
+	Passes []string `json:"passes"`
 }
 
 // MapRights is what a device's peers' rights are decided from: the device, each peer in the map
@@ -265,6 +493,18 @@ type MapRights struct {
 	Self  RightsDevice            `json:"self"`
 	Peers map[string]RightsDevice `json:"peers,omitempty"`
 	Rules []RightsRule            `json:"rules,omitempty"`
+	// Routes are the routes whose gateway is the device or a peer in its map (0.66).
+	Routes []RightsRoute `json:"routes,omitempty"`
+}
+
+// RightsRoute is a route as the rules see it: its networks (none for an exit) and its gateway,
+// by public key ("": the device itself).
+type RightsRoute struct {
+	Name     string   `json:"name"`
+	Networks []string `json:"networks,omitempty"`
+	Exit     bool     `json:"exit,omitempty"`
+	Default  bool     `json:"default,omitempty"`
+	Gateway  string   `json:"gateway,omitempty"`
 }
 
 // RightsDevice is a device as the rules see it: its groups now (its person's too while they are

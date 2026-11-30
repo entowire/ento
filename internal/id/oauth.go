@@ -25,6 +25,19 @@ type authRequest struct {
 	Nonce     string `json:"nonce"`
 	Challenge string `json:"challenge"`
 	Scope     string `json:"scope"`
+	// Device and DeviceNonce: the device the sign-in is for and a nonce (ento_device, ento_nonce),
+	// which a passkey's assertion commits to (Config.Network).
+	Device      string `json:"device,omitempty"`
+	DeviceNonce string `json:"device_nonce,omitempty"`
+}
+
+// deviceParam is a device's key or a nonce from a request: base64, at most 64 characters ("" if
+// it is anything else).
+func deviceParam(v string) string {
+	if len(v) > 64 || strings.Trim(v, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_-") != "" {
+		return ""
+	}
+	return v
 }
 
 // codeGrant is what an authorization code stands for.
@@ -41,13 +54,15 @@ type codeGrant struct {
 
 // deviceGrant is a device authorization (RFC 8628) under way.
 type deviceGrant struct {
-	Client   string    `json:"client"`
-	Scope    string    `json:"scope"`
-	UserCode string    `json:"user_code"`
-	Status   string    `json:"status"` // pending, approved or denied
-	Person   string    `json:"person,omitempty"`
-	AuthTime time.Time `json:"auth_time,omitzero"`
-	Method   string    `json:"method,omitempty"`
+	Client      string    `json:"client"`
+	Scope       string    `json:"scope"`
+	Device      string    `json:"device,omitempty"`       // ento_device (authRequest.Device)
+	DeviceNonce string    `json:"device_nonce,omitempty"` // ento_nonce
+	UserCode    string    `json:"user_code"`
+	Status      string    `json:"status"` // pending, approved or denied
+	Person      string    `json:"person,omitempty"`
+	AuthTime    time.Time `json:"auth_time,omitzero"`
+	Method      string    `json:"method,omitempty"`
 }
 
 // userCodeRef leads from a user code to its device grant.
@@ -89,7 +104,8 @@ func (p *Provider) checkAuthRequest(q url.Values) (req authRequest, c Client, kn
 		return req, c, false, "", ""
 	}
 	req = authRequest{Client: c.ID, Redirect: redirect, State: q.Get("state"), Nonce: q.Get("nonce"),
-		Challenge: q.Get("code_challenge"), Scope: q.Get("scope")}
+		Challenge: q.Get("code_challenge"), Scope: q.Get("scope"), Device: deviceParam(q.Get("ento_device")),
+		DeviceNonce: deviceParam(q.Get("ento_nonce"))}
 	switch {
 	case q.Get("response_type") != "code":
 		return req, c, true, "unsupported_response_type", "code only"
@@ -244,7 +260,8 @@ func (p *Provider) deviceAuthorization(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	d := deviceGrant{Client: c.ID, Scope: scope, UserCode: code, Status: "pending"}
+	d := deviceGrant{Client: c.ID, Scope: scope, UserCode: code, Status: "pending",
+		Device: deviceParam(r.PostForm.Get("ento_device")), DeviceNonce: deviceParam(r.PostForm.Get("ento_nonce"))}
 	if err := p.putState(r.Context(), key, kindDevice, "", d, deviceLifetime); err != nil {
 		tokenError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "store unavailable")
 		return

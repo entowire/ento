@@ -2,6 +2,8 @@ package control
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -147,6 +149,21 @@ func (s *Server) hereDevice(r *http.Request) (store.Peer, string) {
 			"where it cannot yet): sign in on it with sudo ento agent login, or its app."
 	}
 	return p, ""
+}
+
+// HereStatement is what a passkey's sign-in on the device r comes from commits to (entoid.Here,
+// 0.69): this network, that device's key, a nonce and now.
+func (s *Server) HereStatement(r *http.Request) (api.SessionStatement, bool) {
+	p, why := s.hereDevice(r)
+	if why != "" {
+		return api.SessionStatement{}, false
+	}
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		return api.SessionStatement{}, false
+	}
+	return api.SessionStatement{Network: s.networkName(), Device: p.PublicKey.String(),
+		Nonce: base64.RawURLEncoding.EncodeToString(nonce), Time: time.Now().Unix()}, true
 }
 
 // HereDevice is the device's own sign-in's check (entoid.Here).

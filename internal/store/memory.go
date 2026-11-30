@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"maps"
@@ -20,40 +21,45 @@ import (
 
 // Memory is an in-memory Store for tests and ephemeral single-node setups.
 type Memory struct {
-	mu       sync.Mutex
-	space    ipam.Space
-	version  int64
-	controls map[string]ControlNode
-	peers    map[int64]Peer
-	tokens   map[int64]Token
-	policies map[int64]Policy
-	auths    map[string]Authority
-	links    map[string]Link
-	linkKeys map[string]wgtypes.Key // link + "/" + peer ID
-	linkPost map[string]string      // link + "/" + peer ID: how the device does on the link's checks
-	ui       map[string]UISession
-	sso      map[int64]SSOToken
-	checks   map[string]PostureCheck
-	posture  map[int64]PostureReport
-	approval map[string]Approval
-	checkIns map[int64]CheckIn
-	hwKeys   map[int64]HWKey
-	psks     map[int64]PresharedKey
-	keyVer   int64 // KeyVersion
-	pairs    map[[2]int64]PairKey
-	plain    map[int64]PlainPeer
-	pairsAt  time.Time // the last batch of RotatePairKeys
-	routes   map[string]Route
-	dnsNames map[string]DNSRecord
-	dnsZones map[string]DNSForward
-	updates  *UpdatePolicy
-	offers   map[string]time.Time
-	signIns  map[string]SignInCode
-	signUse  map[int64]SignInCode // PersonSince and, in ExpiresAt, when the device last signed someone in
-	settings map[string]string
-	audit    []AuditEntry
-	idp      idMemory
-	nextID   int64
+	mu      sync.Mutex
+	space   ipam.Space
+	version int64
+	// rightsCount and rightsRoot: the last signed rights' (RightsCount).
+	rightsCount uint64
+	rightsRoot  []byte
+	controls    map[string]ControlNode
+	peers       map[int64]Peer
+	tokens      map[int64]Token
+	policies    map[int64]Policy
+	auths       map[string]Authority
+	links       map[string]Link
+	linkKeys    map[string]wgtypes.Key // link + "/" + peer ID
+	linkPost    map[string]string      // link + "/" + peer ID: how the device does on the link's checks
+	ui          map[string]UISession
+	sso         map[int64]SSOToken
+	checks      map[string]PostureCheck
+	posture     map[int64]PostureReport
+	approval    map[string]Approval
+	checkIns    map[int64]CheckIn
+	hwKeys      map[int64]HWKey
+	psks        map[int64]PresharedKey
+	keyVer      int64 // KeyVersion
+	pairs       map[[2]int64]PairKey
+	plain       map[int64]PlainPeer
+	pairsAt     time.Time // the last batch of RotatePairKeys
+	routes      map[string]Route
+	dnsNames    map[string]DNSRecord
+	dnsZones    map[string]DNSForward
+	personKeys  []PersonKey
+	changes     []keptChange
+	updates     *UpdatePolicy
+	offers      map[string]time.Time
+	signIns     map[string]SignInCode
+	signUse     map[int64]SignInCode // PersonSince and, in ExpiresAt, when the device last signed someone in
+	settings    map[string]string
+	audit       []AuditEntry
+	idp         idMemory
+	nextID      int64
 }
 
 // NewMemory returns an empty in-memory store for the given address space.
@@ -76,6 +82,16 @@ func (m *Memory) Version(context.Context) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.version, nil
+}
+
+func (m *Memory) RightsCount(_ context.Context, root []byte) (uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.rightsCount == 0 || !bytes.Equal(m.rightsRoot, root) {
+		m.rightsCount++
+		m.rightsRoot = bytes.Clone(root)
+	}
+	return m.rightsCount, nil
 }
 
 func (m *Memory) ControlNodeSeen(_ context.Context, name string, at time.Time) error {
@@ -262,6 +278,9 @@ func (m *Memory) Redeem(_ context.Context, temp netip.Addr, key wgtypes.Key, hos
 	p := Peer{
 		PublicKey: key, ReportedHostname: names.Reported(hostname), OS: os, CreatedAt: now,
 		Machine: Rights{Approved: tok.Approve, Admin: tok.Admin, Groups: slices.Clone(tok.Groups)},
+	}
+	if tok.Authority == "" {
+		p.Invitation = tok.PublicKey.String()
 	}
 	if grant != nil && grant.Hostname != "" {
 		p.ReportedHostname = names.Reported(grant.Hostname)
@@ -1722,6 +1741,60 @@ func (m *Memory) DeleteDNSForward(_ context.Context, zone string) error {
 	delete(m.dnsZones, zone)
 	m.version++
 	return nil
+}
+
+func (m *Memory) PersonKeys(context.Context) ([]PersonKey, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := slices.Clone(m.personKeys)
+	slices.SortFunc(out, func(a, b PersonKey) int { return cmp.Or(strings.Compare(a.Subject, b.Subject), strings.Compare(a.Key, b.Key)) })
+	return out, nil
+}
+
+func (m *Memory) AddPersonKey(_ context.Context, k PersonKey) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if slices.ContainsFunc(m.personKeys, func(x PersonKey) bool { return x.Subject == k.Subject && x.Key == k.Key }) {
+		return ErrExists
+	}
+	m.personKeys = append(m.personKeys, k)
+	m.version++
+	return nil
+}
+
+func (m *Memory) DeletePersonKey(_ context.Context, subject, key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	i := slices.IndexFunc(m.personKeys, func(x PersonKey) bool { return x.Subject == subject && x.Key == key })
+	if i < 0 {
+		return ErrNotFound
+	}
+	m.personKeys = slices.Delete(m.personKeys, i, i+1)
+	m.version++
+	return nil
+}
+
+type keptChange struct {
+	at   time.Time
+	body []byte
+}
+
+func (m *Memory) AddSignedChange(_ context.Context, at time.Time, body []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.changes = append(m.changes, keptChange{at, bytes.Clone(body)})
+	return nil
+}
+
+func (m *Memory) SignedChanges(_ context.Context, since time.Time) ([][]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.changes = slices.DeleteFunc(m.changes, func(c keptChange) bool { return c.at.Before(since) })
+	out := make([][]byte, len(m.changes))
+	for i, c := range m.changes {
+		out[i] = bytes.Clone(c.body)
+	}
+	return out, nil
 }
 
 func (m *Memory) UpdatePolicy(_ context.Context) (UpdatePolicy, error) {

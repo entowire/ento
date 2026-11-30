@@ -417,6 +417,126 @@ public key, overlay address and endpoint candidates (after policies and their po
 the posture checks the device fails. The version increases on every relevant change,
 so agents only receive updates. Control nodes are stateless between requests; any of them can answer.
 
+## Signed rights
+
+A network's co-signers (constitution 8.3 to 8.8; being built, `docs/plan.md`) sign its rights in
+the form of package `internal/signed`: each right (a device, a rule, a route, ...) is a leaf with a
+random 16-byte salt, the leaves make a Merkle tree (SHA-256, RFC 6962's 0x00 and 0x01 prefixes for
+leaves and inner nodes, leaves ordered by hash, an odd node carried up as it is), and a co-signer
+signs, with Ed25519 under the label `ento signed rights v1`, the statement of the network's name,
+the count of its signed rights (which only goes up) and the tree's root. A device receives only its
+own leaves, each with the proof that it belongs to the root: the salts keep the rest of the tree
+from saying what it holds. A device takes signed rights only with valid signatures of a majority
+of its co-signers (2 of 3: one compromised co-signer forges nothing, one that is down stops
+nothing; a key counts once, any other key not at all), and refuses older ones than it has seen and
+two different ones with the same count (a fork).
+
+A person's SSH key signs a change of rights as OpenSSH's `ssh-keygen -Y sign` does
+(PROTOCOL.sshsig, SHA-512, the namespace `ento-change`; package `internal/sshsig`), through
+ssh-agent, so that a key on a hardware key (`sk-ssh-ed25519`) signs as well as one in a file; a
+test checks both ways against `ssh-keygen`.
+
+**In shadow (0.67).** A co-signer is `ento cosign run` (package `internal/cosign`): it makes its
+Ed25519 key in its own state directory on first start (`cosign.key`, 0600; it never leaves it),
+keeps the last statement it signed (`cosign.json`), and signs one only for its network and only
+with a higher count, or the same statement again: never two different rights with one count, nor
+older ones, also after a restart. For now it signs what its control nodes propose, unchecked.
+Control nodes with `--cosigners` and `--cosigner-keys` make the network's rights into leaves once
+for each version of the network, each leaf changed by one authority (0.68): every device with its
+key, address, groups, approval and suspension (an administrator's), the person signed in on each
+(subject and people groups: a sign-in opens it, its limits end it), the posture checks each passes
+(its reports), every rule, every route with its gateway's key, and (0.69) every person's SSH keys
+(by subject; a device gets none, as only the co-signers check people's signatures); a device's rights are composed of
+them as the control nodes derive them (`rights.Compose`: its person's groups count while they are
+signed in, none on an isolated device), with salts derived from a key they share (the setting
+`rights_salt_key`), so that both make the same tree of the same rights; the store gives the same
+root the same count and a new root the next (`RightsCount`). They send every co-signer the
+proposal (the statement and every leaf) at once (3 s); a co-signer checks that the leaves make the
+root, keeps them (`cosign-leaves.json`), and works out each change since the rights it signed last
+with the authority that will have to sign it (a device added: an invitation; a session added or
+changed: the person's key or outside provider; a session removed: its limits; a posture: the
+device's reports; anything else: an administrator's key), logs them (`co-signer of NET: rights N:
+device KEY added (needs ...; not checked yet)`) and answers them with its signature; the control
+node logs the first answer's.
+
+**Signed changes (0.69).** A change of rights a person signs (`api.Change`: the network, the
+device's key, the person's subject, the changes, the time and a nonce) is prepared by the control
+node: a request with `Ento-Change: prepare` is checked as if it were made and answered with the
+exact change and the person's SSH keys, and nothing is made. `ento admin` shows it ("signing with
+KEY: add rule ..."), signs its JSON with the first key of the ssh-agent that is the person's, and
+sends the request again with `Ento-Change-Signature` (base64 of the change and its signature). The
+control node makes it only if the signature is by one of the person's keys, for this device, this
+network and the changes this request makes, made within 15 minutes; it keeps the signed change
+(`ento_signed_changes`, an hour) before making it. A request without either header is made
+unsigned, as before. Each proposal carries the signed changes of the last hour; a co-signer takes
+one that holds as the rights it signed last have them (the person has that key, is signed in on
+that device with admins or operators, on a device in admin or operator; recent; its nonce never
+used, `cosign-used.json`) and marks each change of the diff that it makes as signed by that person
+on that device; the others it logs as not signed, and signs all the same for now. A change is a
+list of ops, each setting a leaf to a body (`set`: added, or changed into it) or removing the leaf a
+body is about (`remove`), so that one form signs every kind of right: a rule (adding, removing, its
+ports or posture changed: the old form removed, the new one set), a device (its groups, approval,
+suspension as `ento admin groups/approve/suspend/role` change them, computed before they are made
+by `store.Peer.With`; removed when it is deleted; a person's devices suspended at once are one
+change), a route (set with its gateway, removed), a person's keys. The co-signer counts an op only
+from someone whose role allows it (constitution 4.1, 4.7): operation (admins or operators on a
+device in admin or operator) for rules and devices outside the role groups, full administration
+(admins on admin) for the rest, with the network's role groups as the rights it signed last have them (a `roles`
+leaf: the device and people groups that make full administration and operation, as the control
+nodes name them; changing them is the network owner's, with its offline key).
+`ento admin` signs every change of rights it asks for; a control node that has nothing to sign for
+a request makes it at once.
+
+**Invitations (0.69).** Each invitation that can still be used is a leaf (its key, the groups,
+approval and admin role it gives, until when), and each device's leaf names the invitation it
+joined with (`ento_peers.invitation`). An invitation's key comes from its secret, made only when it
+is, so an administrator signs what it gives and for how long (an `InvitationOp`); the co-signer
+counts a new invitation that one such op makes (once), and a new device only when an invitation in
+the rights it signed last names it, is valid, and gives it what it has, no more (the same groups, no
+approval it did not give). An invitation removed (used, expired, deleted) takes nothing away from
+anyone and needs no signature; nor does a session ended by its limits, or a posture gone. A
+linked network's devices (an authority's) and plain WireGuard peers are not checked this way yet.
+
+**Sign-ins (0.69).** Each person's passkeys at the control nodes' own identity provider are in
+their leaf (credential ID, COSE public key, the provider's name as relying party). A passkey's
+sign-in for a device commits to it: on the device's own page the challenge is that of a statement
+the control node makes (`api.SessionStatement`: the network, the device's key, a nonce, the time;
+`api.SessionChallenge` hashes it under `ento sign-in v1`); for a device code or an app's sign-in,
+the control node names the device and a nonce in the request (`ento_device`, `ento_nonce`) and the
+provider makes the same statement. The assertion is kept as a proof (`api.SessionProof`, with the
+signed changes) before the session opens. A co-signer counts a new or changed session only with a
+proof for that device, recent, its nonce never used, by one of that person's passkeys in the
+rights it signed last, which it checks as WebAuthn does (a `webauthn.get` of that challenge, from
+the provider's origins, the person present and verified, the signature by that COSE key). Sign-ins
+at an outside provider, or with a password and an app's code, prove nothing to it yet.
+
+**People (0.69).** Each person of the control nodes' own provider has a leaf with their e-mail,
+groups, whether they are disabled, their SSH keys and their passkeys. Changing their groups or
+enabling them again is a signed change of that leaf (full administration). A person added without
+keys or passkeys signs nothing and signs in nowhere, and needs no signature; nor do passkeys
+removed. Passkeys added need a setup link an administrator signed for that e-mail address (an
+`api.SetupOp`, good for the link's day: signed changes are kept 25 hours). A session whose person
+stays and whose groups change counts when they are that person's groups in the new rights.
+
+A co-signer that was down while the others signed would check changes against older rights:
+each proposal also carries the last rights a majority signed, with their leaves (`Base`), and a
+co-signer whose last rights are older takes them as its own once a majority of its peers'
+keys (`ento cosign run --peers`) signed them and their leaves make their root.
+
+They keep the rights if a majority signed, and log when that changes (`signed rights: rights N
+signed by 2 of 3 co-signers (...)`, `... not signed: ...`). Each map then carries the device's part
+(`NetMap.Signed`): the statement with its signatures, the co-signers' keys (as the control nodes
+say, until devices take them from their invitation), and the leaves of the device, of the peers in
+its map, of the rules that name it and of the routes through it or them, each with its proof.
+The agent (`rights.CheckSigned`; itself the device at its map's address, as its key may be
+changing) checks the signatures (a majority, never older than the newest it
+saw, no fork), the proofs, and that the leaves hold the rights its map was decided from, and says
+where they differ as it does for its own decision; it uses nothing of them yet. The device keeps
+the co-signers' keys it first saw (`cosigners.json` in its state directory, 0.69; constitution 8.5,
+until invitations carry them) and checks every later signed map against those: a map that names
+others is said ("the map names other co-signers' keys than this device keeps"). Handing over to
+new keys, which a majority of the old ones would sign, is not built yet.
+
 ## Policies
 
 What the rules decide (who is in whose map, what one may open on the other, what a route lets
@@ -427,9 +547,13 @@ out, so that the devices can later decide the same from what the co-signers sign
 Since 0.65 each map also says what its peers' rights were decided from (`NetMap.Rights`): the
 device's groups (its machine layer's alone too) and whether a person is signed in on it, the same of
 each peer in the map, the rules that name the device or its machine layer, and the posture checks
-each passes among those the rules name. The agent decides with `internal/rights` itself
-(`rights.Check`: what each peer may open on it, and, while its person is signed in, what its
-machine layer alone may open on each peer) and logs where it differs from the map when that changes
+each passes among those the rules name, and (0.66) the routes whose gateway is the device or a peer
+in its map, with their gateway's key. The agent decides with `internal/rights` itself
+(`rights.Check`): what each peer may open on it; the routes and exits each gateway offers it; as a
+gateway, the networks it serves and what each peer may open in them; while its person is signed
+in, what its machine layer alone may open and use; and that every peer is in the map for a reason
+(a rule, or a route either way; plain WireGuard peers and their gateways are not checked yet, nor
+are peers missing from the map). It logs where it differs from the map when that changes
 ("rights decided here differ from the network map"); each check-in says it (`RightsCheck`), and a
 control node logs it when it changes ("rights decided on DEVICE differ from its map"). It changes
 nothing a device does: it is the evidence that devices can decide their rights before the

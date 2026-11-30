@@ -25,6 +25,11 @@ type AdminClient struct {
 
 // Do sends a request to the first control node that answers.
 func (c *AdminClient) Do(ctx context.Context, method, path string, in, out any) error {
+	return c.DoWith(ctx, method, path, nil, in, out)
+}
+
+// DoWith is Do with these headers too (a change of rights prepared or signed: api.HeaderChange).
+func (c *AdminClient) DoWith(ctx context.Context, method, path string, header http.Header, in, out any) error {
 	if len(c.Controls) == 0 {
 		return fmt.Errorf("no control node known")
 	}
@@ -43,6 +48,11 @@ func (c *AdminClient) Do(ctx context.Context, method, path string, in, out any) 
 		}
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
+		}
+		for k, vs := range header {
+			for _, v := range vs {
+				req.Header.Add(k, v)
+			}
 		}
 		c2 := c.HTTP
 		if c2 == nil {

@@ -832,6 +832,11 @@ func (s *Server) handleUpdatePolicy(w http.ResponseWriter, r *http.Request, self
 		s.respondStoreErr(w, err)
 		return
 	}
+	after := before
+	after.Posture = checks
+	if !s.changeGate(w, r, self, []api.ChangeOp{ruleOp(api.ChangeRemove, before), ruleOp(api.ChangeSet, after)}) {
+		return
+	}
 	p, err := s.cfg.Store.SetPolicyPosture(r.Context(), id, checks)
 	if noSuchCheck(w, err) {
 		return

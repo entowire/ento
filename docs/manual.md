@@ -343,13 +343,62 @@ kept apart is in every map like any other, and reaches what its rules allow duri
 ### Rights decided on the device (0.65)
 
 Each map also says what its peers' rights were decided from: the device's groups, its peers'
-groups and the rules that name it. The agent decides them itself, with the control nodes' own code,
-and compares: where it differs, its log says `rights decided here differ from the network map vN:
+groups, the rules that name it and (0.66) the routes through it or its peers. The agent decides
+them itself, with the control nodes' own code (what each peer may open, the routes and exits it
+may use, what it forwards as a gateway, and that each peer is in its map for a reason), and
+compares: where it differs, its log says `rights decided here differ from the network map vN:
 ...` (once, when it changes; `... agree with the network map vN again` when it ends), its check-ins
 say it, and the control node's log says `rights decided on DEVICE differ from its map: ...`. It
 changes nothing the device does; it is the first step towards rights that the network's
 co-signers sign and devices check themselves (constitution 8.3). A device thereby learns the groups
 of the devices in its map and the rules that name it.
+
+### People's SSH keys (0.69)
+
+A person signs changes of the network's rights with one of their keys (constitution 2.1, 8.4): a
+passkey, or an SSH key, so that a machine without a browser (a server, a workstation over SSH)
+signs as its administrator through ssh-agent. Full administration adds and removes them:
+
+    ento admin person key add ann@example.com ~/.ssh/id_ed25519_sk.pub
+    ento admin person key list
+    ento admin person key remove ann@example.com 'ssh-ed25519 AAAA...'
+
+The person is named by their e-mail, user name or subject, as a device they signed in on knows
+them: a person's key is added once they have signed in somewhere. A key on a hardware key
+(`sk-ssh-ed25519`, `sk-ecdsa`: a FIDO key) signs only with a touch; one in a file is taken too, with
+a warning, as anything that reads the file signs as that person. Each key added or removed is
+audited (`person_key_added`, `person_key_removed`) and is a change of rights: it goes into the
+signed rights, which the co-signers check people's signatures against.
+
+With a key of theirs in ssh-agent (`SSH_AUTH_SOCK`; keep it through `sudo` with `sudo
+--preserve-env=SSH_AUTH_SOCK`, or run `ento admin` with `SSH_AUTH_SOCK=... sudo -E`), every
+`ento admin` command that changes rights signs the change: rules (`allow`, `disallow`, `policy`),
+devices (`groups`, `approve`, `suspend`, `resume`, `role`, `delete`), routes and exits, people's
+keys. It shows what it signs (`signing with ssh-ed25519 ...: add rule admins -> device:servers
+tcp/22`; a security key asks for a touch), and the control node makes it only if the signature
+holds. Without a key they make it unsigned and say so; for now the co-signers only log what was not
+signed.
+
+### Co-signers, in shadow (0.67)
+
+A network's co-signers sign its rights; for now they sign what the control nodes propose, and
+devices only compare. A co-signer runs on a machine of its own, or in a container of its own:
+
+    ento cosign run --network example.com --listen 10.0.0.5:5801 --state-dir /var/lib/ento/cosign
+
+`--network` is the network's record domain (the control nodes' `--record-domain`; its range when it
+has none). On first start it makes its key in its state directory, where it stays: `ento cosign key
+--network example.com` prints the public half. Only the network's control nodes should reach its
+port. The control nodes get every co-signer's URL and key, in the same order:
+
+    ento control run ... --cosigners http://10.0.0.5:5801,http://10.0.0.6:5801,http://10.0.0.7:5801 \
+        --cosigner-keys KEY1,KEY2,KEY3
+
+They have a majority sign the network's rights at each change (their log says when a co-signer
+does not answer, or the rights are not signed), and each map carries the device's part, which the
+agent checks: where it differs, its log and the control node's say so as above
+(`signed rights N: ...`); `signed rights N: signed by a majority of the co-signers` when a new one
+checks.
 
 ## Enroll the first administrator
 

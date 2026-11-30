@@ -40,7 +40,8 @@ type testClient struct {
 	net  *netstack.Net
 	// sign: requests carry the signature of key (the device's) for the control node's ctlKey.
 	key, ctlKey wgtypes.Key
-	unsigned    bool // send requests without a signature
+	unsigned    bool        // send requests without a signature
+	header      http.Header // sent with every request too (a change prepared or signed)
 }
 
 func newTestClient(t *testing.T, key wgtypes.Key, psk wgtypes.Key, addr netip.Addr, ctl token.Control) *testClient {
@@ -78,6 +79,9 @@ func (c *testClient) do(t *testing.T, method, path string, in, out any) int {
 	req, _ := http.NewRequest(method, fmt.Sprintf("http://%s%s", c.ctl, path), bytes.NewReader(b))
 	if len(b) > 0 {
 		req.Header.Set("Content-Type", "application/json") // as agents send it
+	}
+	for k, v := range c.header {
+		req.Header[k] = v
 	}
 	if !c.unsigned {
 		k, err := reqsig.DeviceKey(c.key, c.ctlKey)

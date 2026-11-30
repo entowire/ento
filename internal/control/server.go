@@ -61,6 +61,11 @@ type Config struct {
 	SessionMax     time.Duration
 	ReopenServices []string
 
+	// Cosigners are the URLs of the network's co-signers and CosignerKeys their keys (0.67,
+	// signedrights.go): the control nodes have them sign the network's rights, in shadow.
+	Cosigners    []string
+	CosignerKeys []string
+
 	// CloneResponse is what a check-in that suspects a copied identity does (checkin.go): CloneAuto
 	// (default: suspend devices bound to a person by single sign-on, report others), CloneSuspend,
 	// CloneReport.
@@ -134,11 +139,13 @@ type Server struct {
 	// rightsChecks is what each device last said of its own decision of its peers' rights
 	// (api.CheckInRequest.RightsCheck), by its ID, so that a change is logged once.
 	rightsChecks sync.Map
-	release      releaseCache
-	self         store.ControlNode
-	wg           *userspaceWG
-	http         *http.Server
-	reconMu      sync.Mutex
+	// signedSt is the network's rights as last signed by its co-signers (signedrights.go).
+	signedSt signedState
+	release  releaseCache
+	self     store.ControlNode
+	wg       *userspaceWG
+	http     *http.Server
+	reconMu  sync.Mutex
 
 	verMu   sync.Mutex
 	version int64
@@ -231,6 +238,9 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 		}
 	}
 	cfg.NoGateways = deviceGroups(cfg.NoGateways)
+	if len(cfg.Cosigners) != len(cfg.CosignerKeys) {
+		return nil, fmt.Errorf("%d co-signers, %d co-signer keys: one key for each", len(cfg.Cosigners), len(cfg.CosignerKeys))
+	}
 	self, err := cfg.Store.RegisterControlNode(ctx, store.ControlNode{
 		Name: cfg.Name, PublicKey: cfg.PrivateKey.PublicKey(), Endpoint: cfg.Endpoint, LastSeen: time.Now(),
 		PresharedKeys: true,

@@ -22,6 +22,7 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"entowire.com/ento/internal/api"
+	"entowire.com/ento/internal/cosign"
 	"entowire.com/ento/internal/id/idtest"
 	"entowire.com/ento/internal/ipam"
 	"entowire.com/ento/internal/store"
@@ -115,6 +116,24 @@ func TestOwnIdentityProvider(t *testing.T) {
 	tok, _, _ := IssueToken(ctx, st, TokenOptions{Groups: []string{"laptops"}})
 	srv.checkVersion(ctx)
 	dev, res := enroll(t, tok, "laptop")
+	// Co-signers (0.69): the sign-in names the device, her passkey's assertion commits to it, and
+	// they find her session signed by it.
+	for range 3 {
+		cs, err := cosign.Open(t.TempDir(), srv.networkName(), t.Logf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hs := httptest.NewServer(cs.Handler())
+		t.Cleanup(hs.Close)
+		srv.cfg.Cosigners, srv.cfg.CosignerKeys = append(srv.cfg.Cosigners, hs.URL), append(srv.cfg.CosignerKeys, cs.PublicKey())
+	}
+	signRights := func() {
+		t.Helper()
+		srv.checkVersion(ctx)
+		var nm api.NetMap
+		dev.do(t, "GET", api.PathNetMap, nil, &nm)
+	}
+	signRights()
 	var ls api.LoginStart
 	if code := dev.do(t, "POST", api.PathLogin, nil, &ls); code != 200 || ls.UserCode == "" || !strings.HasPrefix(ls.VerificationURI, "https://"+testIDName+"/device") {
 		t.Fatalf("login start: %d %+v", code, ls)
@@ -134,6 +153,10 @@ func TestOwnIdentityProvider(t *testing.T) {
 	p := peerAt(t, st, res.Address)
 	if p.User != ana.ID || !p.Approved || !p.Person.Active {
 		t.Fatalf("after sign-in: %+v", p)
+	}
+	signRights()
+	if logs.count("added (signed by "+ana.ID+"'s passkey)") == 0 {
+		t.Fatal("the co-signers did not find her device-code sign-in signed by her passkey")
 	}
 
 	// Her groups change in the dashboard: the device follows at the next check.

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"entowire.com/ento/internal/api"
+	"entowire.com/ento/internal/cosign"
 	"entowire.com/ento/internal/id/idtest"
 )
 
@@ -101,7 +102,30 @@ func TestHereSignIn(t *testing.T) {
 	// Not through the device's own port (the provider's name on 443): no device to sign in.
 	idCall(t, srv, "/passkey/begin", map[string]any{"goal": "here"}, 410)
 
+	// Co-signers (0.69): they sign the rights with Ana's passkey before she signs in, then find her
+	// session signed by that passkey.
+	for range 3 {
+		cs, err := cosign.Open(t.TempDir(), srv.networkName(), t.Logf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hs := httptest.NewServer(cs.Handler())
+		t.Cleanup(hs.Close)
+		srv.cfg.Cosigners, srv.cfg.CosignerKeys = append(srv.cfg.Cosigners, hs.URL), append(srv.cfg.CosignerKeys, cs.PublicKey())
+	}
+	signRights := func() {
+		t.Helper()
+		srv.checkVersion(ctx)
+		var nm api.NetMap
+		laptop.do(t, "GET", api.PathNetMap, nil, &nm)
+	}
+	signRights()
+
 	out := hereSignIn(t, srv, res.Address, anaKey, "", 200)
+	signRights()
+	if logs.count("added (signed by "+ana.ID+"'s passkey)") == 0 {
+		t.Fatal("the co-signers did not find Ana's session signed by her passkey")
+	}
 	if out["done"] != "device" || !strings.HasSuffix(out["device"].(string), "laptop") {
 		t.Fatalf("here: %v", out)
 	}

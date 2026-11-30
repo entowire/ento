@@ -11,6 +11,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 
+	"entowire.com/ento/internal/api"
 	"entowire.com/ento/internal/store"
 )
 
@@ -43,6 +44,8 @@ type ceremony struct {
 	Password string               `json:"password,omitempty"` // the password step it completes
 	Setup    string               `json:"setup,omitempty"`    // setup: the link's key
 	Session  webauthn.SessionData `json:"session"`
+	// Statement is what the sign-in commits to (here, 0.69: its challenge is its SessionChallenge).
+	Statement *api.SessionStatement `json:"statement,omitempty"`
 }
 
 // errNoAccess: the passkey is unknown, or its person may not sign in.
@@ -105,14 +108,19 @@ func (p *Provider) passkeyBegin(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusGone, msg)
 		return
 	}
-	assertion, session, err := p.wa.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationRequired))
+	opts := []webauthn.LoginOption{webauthn.WithUserVerification(protocol.VerificationRequired)}
+	stmt := p.statementFor(r, g)
+	if stmt != nil {
+		opts = append(opts, webauthn.WithChallenge(api.SessionChallenge(*stmt)))
+	}
+	assertion, session, err := p.wa.BeginDiscoverableLogin(opts...)
 	if err != nil {
 		p.cfg.Logf("identity provider: passkey sign-in: %v", err)
 		fail(w, http.StatusInternalServerError, "The sign-in could not start.")
 		return
 	}
 	id := secret(24)
-	if err := p.putState(r.Context(), "ceremony:"+id, kindCeremony, "", ceremony{goal: g, Purpose: "signin", Session: *session}, ceremonyLifetime); err != nil {
+	if err := p.putState(r.Context(), "ceremony:"+id, kindCeremony, "", ceremony{goal: g, Purpose: "signin", Session: *session, Statement: stmt}, ceremonyLifetime); err != nil {
 		fail(w, http.StatusServiceUnavailable, "The sign-in could not start. Try again in a moment.")
 		return
 	}
@@ -149,6 +157,11 @@ func (p *Provider) passkeyFinish(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusServiceUnavailable, "Try again in a moment.")
 		return
 	}
+	if c.Statement != nil {
+		if pr := sessionProof(*c.Statement, in.Credential); pr != nil && p.cfg.KeepProof != nil {
+			p.cfg.KeepProof(r.Context(), *pr)
+		}
+	}
 	method := MethodPasskey
 	if c.Password != "" {
 		// The second step after a password: that step is used now.
@@ -169,6 +182,55 @@ func (p *Provider) passkeyFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.complete(w, r, c.goal, person, method)
+}
+
+// statementFor is what a passkey's sign-in for g commits to (nil: nothing): the device it signs in,
+// on the device's own page (Here) or named by the sign-in's request (ento_device).
+func (p *Provider) statementFor(r *http.Request, g goal) *api.SessionStatement {
+	if p.cfg.KeepProof == nil || p.cfg.Network == "" {
+		return nil
+	}
+	device, nonce := "", ""
+	switch g.Goal {
+	case "here":
+		if p.hereOn() {
+			if st, ok := p.cfg.Here.HereStatement(r); ok {
+				return &st
+			}
+		}
+		return nil
+	case "authorize":
+		var req authRequest
+		if _, err := p.getState(r.Context(), "request:"+g.Request, false, &req); err == nil {
+			device, nonce = req.Device, req.DeviceNonce
+		}
+	case "device":
+		if d, _, err := p.deviceByUserCode(r, normalizeUserCode(g.UserCode)); err == nil {
+			device, nonce = d.Device, d.DeviceNonce
+		}
+	}
+	if device == "" || nonce == "" {
+		return nil
+	}
+	return &api.SessionStatement{Network: p.cfg.Network, Device: device, Nonce: nonce, Time: p.cfg.Now().Unix()}
+}
+
+// sessionProof is the assertion of a sign-in's statement, from the browser's answer (nil if it
+// cannot be read: the sign-in then proves nothing to the co-signers).
+func sessionProof(st api.SessionStatement, raw json.RawMessage) *api.SessionProof {
+	var c struct {
+		RawID    string `json:"rawId"`
+		Response struct {
+			ClientDataJSON    string `json:"clientDataJSON"`
+			AuthenticatorData string `json:"authenticatorData"`
+			Signature         string `json:"signature"`
+		} `json:"response"`
+	}
+	if json.Unmarshal(raw, &c) != nil || c.RawID == "" || c.Response.Signature == "" {
+		return nil
+	}
+	return &api.SessionProof{Statement: st, Credential: c.RawID, ClientDataJSON: c.Response.ClientDataJSON,
+		AuthenticatorData: c.Response.AuthenticatorData, Signature: c.Response.Signature}
 }
 
 // passkeyName is a name for a new passkey, from what the browser says it runs on.

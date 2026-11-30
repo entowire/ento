@@ -43,6 +43,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 
+	"entowire.com/ento/internal/api"
 	"entowire.com/ento/internal/store"
 )
 
@@ -86,6 +87,12 @@ type Config struct {
 	Here       Here
 	HereOrigin string
 	HereClient string
+	// Network and KeepProof (0.69; constitution 8.4): a passkey's sign-in for a device of Network
+	// (named in the request by ento_device, with ento_nonce: the control nodes' own sign-ins)
+	// commits to it (api.SessionStatement), and its assertion goes to KeepProof, for the
+	// co-signers. Empty or nil: sign-ins commit to nothing.
+	Network   string
+	KeepProof func(ctx context.Context, p api.SessionProof)
 	// UpstreamHTTP calls outside providers (upstream.go; nil: a client with a 15 s timeout).
 	UpstreamHTTP *http.Client
 }

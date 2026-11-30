@@ -71,6 +71,8 @@ func main() {
 		err = adminCmd(ctx, args)
 	case "update":
 		err = updateCmd(ctx, args)
+	case "cosign":
+		err = cosignCmd(ctx, args)
 	case "genkey":
 		var k wgtypes.Key
 		if k, err = wgtypes.GeneratePrivateKey(); err == nil {
@@ -194,6 +196,8 @@ func controlCmd(ctx context.Context, args []string) (err error) {
 		recordDomain := fs.String("record-domain", "", "the domain whose network record (TXT _ento.<domain>, what ento admin record prints) names the control nodes: devices that reach none of them look there for their new endpoints; the node checks hourly that it is named")
 		dnsDomain := fs.String("dns-domain", "", "internal DNS: devices answer names in this domain (e.g. example.internal): each other's names, and those administrators add (ento admin dns); the same on every control node")
 		sessionIdle := fs.Duration("session-idle", 8*time.Hour, "with SSO: a device's person layer closes after this long without the person's traffic over the tunnel (0: never); its machine layer stays")
+		cosigners := fs.String("cosigners", "", "the network's co-signers (0.67, in shadow): their URLs, comma-separated (http://ADDR:PORT); the control nodes have them sign the network's rights, and give each device its part")
+		cosignerKeys := fs.String("cosigner-keys", "", "the co-signers' keys (ento cosign key), comma-separated, one for each of --cosigners")
 		sessionMax := fs.Duration("session-max", 0, "with SSO: a device's person layer closes this long after it opened, even in use (0, the default: never)")
 		reopenServices := fs.String("reopen-services", strings.Join(control.DefaultReopenServices, ","), "sign-ins (PAM services) whose approval on another of the person's devices reopens a device's person layer, within 7 days of their last full sign-in on it")
 		updatesDir := fs.String("updates-dir", "", "offer the network's devices the release this node runs (0.37): its files are downloaded here, checked with this binary's keys, and served to enrolled devices; the network's policy (ento admin updates) decides who is offered it. Empty: no updates offered")
@@ -346,6 +350,7 @@ func controlCmd(ctx context.Context, args []string) (err error) {
 		srv, err := control.Start(ctx, control.Config{Name: *name, PrivateKey: key, ListenPort: *port, DNSDomain: domain, RecordDomain: recDomain, Forwards: named, ForwardPeople: forwardPeople,
 			AttestationRevocations: *attestRevocations, AndroidApps: apps, ServiceNames: services,
 			Endpoint: *endpoint, Space: space, Store: st, Changes: changes, OIDC: oidc, NoGateways: splitList(*noGateways), AdminGroups: splitList(*adminGroups), OperatorGroups: splitList(*operatorGroups), ViewerGroups: splitList(*viewerGroups),
+			Cosigners: splitList(*cosigners), CosignerKeys: splitList(*cosignerKeys),
 			SessionIdle: *sessionIdle, SessionMax: *sessionMax, ReopenServices: splitList(*reopenServices), Hosts: parseHosts(*hosts), LinkForwards: forwards,
 			AdminUI: *adminUI, AdminUICert: *adminUICert, AdminUIKey: *adminUIKey, SignIn: signIn, ID: idCfg, Version: version, CloneResponse: *cloneResponse,
 			UpdatesDir: *updatesDir, Releases: *releases, UpdatesExcept: *updatesExcept})
@@ -1719,7 +1724,7 @@ func adminCmd(ctx context.Context, args []string) error {
 			return err
 		}
 		var res api.CreateTokenResponse
-		if err := c.Do(ctx, "POST", api.PathTokens, api.CreateTokenRequest{Groups: o.Groups, Approve: o.Approve,
+		if err := signedDo(ctx, c, "POST", api.PathTokens, api.CreateTokenRequest{Groups: o.Groups, Approve: o.Approve,
 			Admin: o.Admin, TTLSeconds: int(o.TTL.Seconds()), Name: o.Name, Replace: o.Replace, Words: o.Words,
 			QRDomain: q.domain}, &res); err != nil {
 			return err
@@ -1829,7 +1834,7 @@ func adminCmd(ctx context.Context, args []string) error {
 			return err
 		}
 		var p api.PeerInfo
-		if err := c.Do(ctx, "PATCH", fmt.Sprintf("%s/%d", api.PathPeers, id), req, &p); err != nil {
+		if err := signedDo(ctx, c, "PATCH", fmt.Sprintf("%s/%d", api.PathPeers, id), req, &p); err != nil {
 			return err
 		}
 		fmt.Printf("device %d is now %s\n", p.ID, p.Hostname)
@@ -1840,7 +1845,7 @@ func adminCmd(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		return c.Do(ctx, "DELETE", fmt.Sprintf("%s/%d", api.PathTokens, id), nil, nil)
+		return signedDo(ctx, c, "DELETE", fmt.Sprintf("%s/%d", api.PathTokens, id), nil, nil)
 
 	case "suspend", "resume":
 		v := cmd == "suspend"
@@ -1855,7 +1860,7 @@ func adminCmd(ctx context.Context, args []string) error {
 				return fmt.Errorf("usage: ento admin %s --user USER", cmd)
 			}
 			var res api.SuspendUserResult
-			if err := c.Do(ctx, "POST", api.PathUserSuspension, api.SuspendUserRequest{User: user, Suspended: v}, &res); err != nil {
+			if err := signedDo(ctx, c, "POST", api.PathUserSuspension, api.SuspendUserRequest{User: user, Suspended: v}, &res); err != nil {
 				return err
 			}
 			for _, p := range res.Changed {
@@ -1873,7 +1878,7 @@ func adminCmd(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		return c.Do(ctx, "PATCH", fmt.Sprintf("%s/%d", api.PathPeers, id), api.UpdatePeerRequest{Suspended: &v}, nil)
+		return signedDo(ctx, c, "PATCH", fmt.Sprintf("%s/%d", api.PathPeers, id), api.UpdatePeerRequest{Suspended: &v}, nil)
 
 	case "approve", "unapprove":
 		id, err := oneID(rest)
@@ -1881,21 +1886,21 @@ func adminCmd(ctx context.Context, args []string) error {
 			return err
 		}
 		v := cmd == "approve"
-		return c.Do(ctx, "PATCH", fmt.Sprintf("%s/%d", api.PathPeers, id), api.UpdatePeerRequest{Approved: &v}, nil)
+		return signedDo(ctx, c, "PATCH", fmt.Sprintf("%s/%d", api.PathPeers, id), api.UpdatePeerRequest{Approved: &v}, nil)
 
 	case "signout":
 		id, err := oneID(rest)
 		if err != nil {
 			return err
 		}
-		return c.Do(ctx, "PATCH", fmt.Sprintf("%s/%d", api.PathPeers, id), api.UpdatePeerRequest{SignOut: true}, nil)
+		return signedDo(ctx, c, "PATCH", fmt.Sprintf("%s/%d", api.PathPeers, id), api.UpdatePeerRequest{SignOut: true}, nil)
 
 	case "unbind":
 		id, err := oneID(rest)
 		if err != nil {
 			return err
 		}
-		if err := c.Do(ctx, "PATCH", fmt.Sprintf("%s/%d", api.PathPeers, id), api.UpdatePeerRequest{UnbindHardwareKey: true}, nil); err != nil {
+		if err := signedDo(ctx, c, "PATCH", fmt.Sprintf("%s/%d", api.PathPeers, id), api.UpdatePeerRequest{UnbindHardwareKey: true}, nil); err != nil {
 			return err
 		}
 		fmt.Println("hardware key released: the device's next hardware key binds (resume it too if it was suspended)")
@@ -1910,7 +1915,7 @@ func adminCmd(ctx context.Context, args []string) error {
 			return err
 		}
 		g := splitList(rest[1])
-		return c.Do(ctx, "PATCH", fmt.Sprintf("%s/%d", api.PathPeers, id), api.UpdatePeerRequest{Groups: &g}, nil)
+		return signedDo(ctx, c, "PATCH", fmt.Sprintf("%s/%d", api.PathPeers, id), api.UpdatePeerRequest{Groups: &g}, nil)
 
 	case "role":
 		if len(rest) != 2 || (rest[1] != "admin" && rest[1] != "operator" && rest[1] != "none") {
@@ -1921,14 +1926,14 @@ func adminCmd(ctx context.Context, args []string) error {
 			return err
 		}
 		admin, operator := rest[1] == "admin", rest[1] == "operator"
-		return c.Do(ctx, "PATCH", fmt.Sprintf("%s/%d", api.PathPeers, id), api.UpdatePeerRequest{Admin: &admin, Operator: &operator}, nil)
+		return signedDo(ctx, c, "PATCH", fmt.Sprintf("%s/%d", api.PathPeers, id), api.UpdatePeerRequest{Admin: &admin, Operator: &operator}, nil)
 
 	case "delete":
 		id, err := oneID(rest)
 		if err != nil {
 			return err
 		}
-		return c.Do(ctx, "DELETE", fmt.Sprintf("%s/%d", api.PathPeers, id), nil, nil)
+		return signedDo(ctx, c, "DELETE", fmt.Sprintf("%s/%d", api.PathPeers, id), nil, nil)
 
 	case "policies":
 		var pols []api.Policy
@@ -1982,7 +1987,7 @@ func adminCmd(ctx context.Context, args []string) error {
 			req.Ports = rules
 		}
 		var p api.Policy
-		if err := c.Do(ctx, "POST", api.PathPolicies, req, &p); err != nil {
+		if err := signedDo(ctx, c, "POST", api.PathPolicies, req, &p); err != nil {
 			return err
 		}
 		printWarnings(p.Warnings)
@@ -2028,7 +2033,7 @@ func adminCmd(ctx context.Context, args []string) error {
 		}
 		var p api.Policy
 		if checks != nil {
-			if err := c.Do(ctx, "PATCH", fmt.Sprintf("%s/%d", api.PathPolicies, id), api.UpdatePolicyRequest{Posture: checks}, &p); err != nil {
+			if err := signedDo(ctx, c, "PATCH", fmt.Sprintf("%s/%d", api.PathPolicies, id), api.UpdatePolicyRequest{Posture: checks}, &p); err != nil {
 				return err
 			}
 			printWarnings(p.Warnings)
@@ -2050,7 +2055,7 @@ func adminCmd(ctx context.Context, args []string) error {
 					req.Ports = nil
 				}
 			}
-			if err := c.Do(ctx, "PUT", fmt.Sprintf("%s/%d/rules", api.PathPolicies, id), req, &p); err != nil {
+			if err := signedDo(ctx, c, "PUT", fmt.Sprintf("%s/%d/rules", api.PathPolicies, id), req, &p); err != nil {
 				if code := agent.HTTPStatus(err); code == 404 || code == 405 {
 					return errors.New("the control plane does not know a policy's direction and ports (older than ento 0.19): upgrade its control nodes first; nothing changed")
 				}
@@ -2091,6 +2096,9 @@ func adminCmd(ctx context.Context, args []string) error {
 	case "dns":
 		return adminDNSCmd(ctx, c, rest)
 
+	case "person":
+		return adminPersonCmd(ctx, c, rest)
+
 	case "providers":
 		return adminProvidersCmd(ctx, c, rest)
 
@@ -2116,7 +2124,7 @@ func adminCmd(ctx context.Context, args []string) error {
 			return errors.New(usage)
 		}
 		var res api.PlainResponse
-		if err := c.Do(ctx, "POST", api.PathPlain, api.PlainRequest{Name: args[0], Via: *via, Groups: splitList(*groups),
+		if err := signedDo(ctx, c, "POST", api.PathPlain, api.PlainRequest{Name: args[0], Via: *via, Groups: splitList(*groups),
 			PublicKey: *pub, Endpoint: *endpoint}, &res); err != nil {
 			if st := agent.HTTPStatus(err); st == 404 || st == 405 {
 				return errors.New("the control plane has no plain WireGuard peers (older than ento 0.62)")
@@ -2162,7 +2170,7 @@ func adminCmd(ctx context.Context, args []string) error {
 			}
 			req.Via, req.Exit, req.Default = *via, *exit, *dflt
 			var out api.Route
-			if err := c.Do(ctx, "POST", api.PathRoutes, req, &out); err != nil {
+			if err := signedDo(ctx, c, "POST", api.PathRoutes, req, &out); err != nil {
 				if req.Exit && agent.HTTPStatus(err) == 400 && strings.Contains(err.Error(), "between 1 and") {
 					return errors.New("the control plane has no exits (older than ento 0.25)")
 				}
@@ -2184,7 +2192,7 @@ func adminCmd(ctx context.Context, args []string) error {
 			if len(args) != 1 {
 				return errors.New("usage: ento admin route delete NAME")
 			}
-			return c.Do(ctx, "DELETE", api.PathRoutes+"/"+url.PathEscape(args[0]), nil, nil)
+			return signedDo(ctx, c, "DELETE", api.PathRoutes+"/"+url.PathEscape(args[0]), nil, nil)
 		}
 		return errors.New("usage: ento admin route add NAME NETWORK[,NETWORK...] --via DEVICE | route add NAME --exit --via DEVICE [--default] | route delete NAME")
 
@@ -2193,7 +2201,7 @@ func adminCmd(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		return c.Do(ctx, "DELETE", fmt.Sprintf("%s/%d", api.PathPolicies, id), nil, nil)
+		return signedDo(ctx, c, "DELETE", fmt.Sprintf("%s/%d", api.PathPolicies, id), nil, nil)
 
 	case "link", "links":
 		return adminLinkCmd(ctx, c, cmd, rest)

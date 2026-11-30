@@ -43,6 +43,10 @@ const usageControl = `Control node:
   ento control allow SOURCE DESTINATION                  add a policy (bootstrap)
   ento control admin [--off] NAME                        put a device in admin (bootstrap; an admin signs in on it)
 
+Co-signer (0.67, in shadow: it signs what its control nodes propose, which devices compare):
+  ento cosign run --network NAME --listen ADDR:PORT      run a network's co-signer
+  ento cosign key --network NAME                         its key, for the control nodes' --cosigner-keys
+
 `
 
 const usageAgent = `Agent (the commands people use on their own device need no "agent": ento login, logout,
@@ -190,6 +194,8 @@ Linked networks, in the linked network (which admits another network's devices):
   ento admin authority token NAME --out F   a new enrollment token for it (the old one stops)
   ento admin authorities | authority suspend NAME | resume NAME | delete NAME
 
+  ento admin person key list|add|remove PERSON KEY   the SSH keys people sign changes of rights
+                         with (0.69; a key in a file is taken with a warning)
 `
 
 const usageOther = `Other:

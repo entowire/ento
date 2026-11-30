@@ -104,11 +104,21 @@ psql_reset() {
 }
 psql_reset
 
+step "co-signers (0.67, in shadow): three keys, two running; the control node has them sign the rights"
+cs_urls="" cs_keys=""
+for i in 1 2 3; do
+  k="$("$bin" cosign key --network e2e.test --state-dir "$work/cs-$i")"
+  cs_keys="${cs_keys:+$cs_keys,}$k" cs_urls="${cs_urls:+$cs_urls,}http://127.0.0.1:$((5800 + i))"
+  [[ "$i" == 3 ]] && continue # down for the whole test: two of three sign
+  "$bin" cosign run --network e2e.test --listen "127.0.0.1:$((5800 + i))" --state-dir "$work/cs-$i" > "$work/cs-$i.log" 2>&1 &
+done
+cosign=(--cosigners "$cs_urls" --cosigner-keys "$cs_keys")
+
 step "control node"
 "$bin" genkey > "$work/control.key"
 chmod 600 "$work/control.key"
 "$bin" control run --name ctl-1 --key-file "$work/control.key" --listen-port 51821 \
-  --endpoint 10.200.0.1:51821 --dns-domain e2e.internal --record-domain e2e.test > "$work/control.log" 2>&1 &
+  --endpoint 10.200.0.1:51821 --dns-domain e2e.internal --record-domain e2e.test "${cosign[@]}" > "$work/control.log" 2>&1 &
 ctl_pid=$!
 for _ in $(seq 1 50); do grep -q "control node ctl-1 up" "$work/control.log" && break; sleep 0.2; done
 grep -q "control node ctl-1 up" "$work/control.log" || { cat "$work/control.log"; fail "control node did not start"; }
@@ -310,6 +320,24 @@ if [[ -n "${E2E_PSQL:-}" ]]; then
   ask 2 10s
   rc=0; agent a agent approve --state-dir "$work/state-a" --user nobody --service sudo >/dev/null 2>&1 || rc=$?
   [[ "$rc" == 3 ]] || fail "approve for an unknown person exited $rc, expected 3"
+
+  step "a signed change (0.69): tester, an admin on A, signs a rule with an SSH key in ssh-agent; the co-signers find it signed"
+  $E2E_PSQL -qc "UPDATE ento_peers SET person_admin = true, person_groups = '{admins}' WHERE address = '$addr_a'" \
+    -c "UPDATE ento_state SET version = version + 1 WHERE id = 1" -c "SELECT pg_notify('ento_changes', '')" >/dev/null
+  ssh-keygen -q -t ed25519 -N '' -C tester -f "$work/tester-key"
+  ssh-agent -a "$work/ssh-agent.sock" > "$work/ssh-agent.env"
+  agent_pid="$(sed -n 's/^SSH_AGENT_PID=\([0-9]*\);.*/\1/p' "$work/ssh-agent.env")"
+  SSH_AUTH_SOCK="$work/ssh-agent.sock" ssh-add -q "$work/tester-key"
+  agent a admin person key add tester "$work/tester-key.pub" 2> "$work/key-add.err" >/dev/null || { cat "$work/key-add.err"; fail "adding tester's key"; }
+  grep -q "not on a hardware key" "$work/key-add.err" || fail "adding a key in a file said no warning"
+  for _ in $(seq 1 30); do grep -q "person sub-tester added" "$work/control.log" && break; sleep 1; done
+  grep -q "person sub-tester added" "$work/control.log" || fail "the co-signers did not get tester's key"
+  signed_out="$(sudo SSH_AUTH_SOCK="$work/ssh-agent.sock" ENTO_STATE_DIR="$work/state-a" ip netns exec ento-a "$bin" admin allow '*' servers --ports tcp/7777 2>&1)" ||
+    { echo "$signed_out"; fail "the signed rule"; }
+  grep -q "signing with ssh-ed25519 .*: add rule .* tcp/7777" <<<"$signed_out" || { echo "$signed_out"; fail "ento admin did not sign the rule"; }
+  for _ in $(seq 1 30); do grep -q 'tcp/7777"\]} added (signed by sub-tester on ' "$work/cs-1.log" && break; sleep 1; done
+  grep -q 'tcp/7777"\]} added (signed by sub-tester on ' "$work/cs-1.log" || { grep tcp/7777 "$work"/cs-*.log "$work/control.log"; fail "the co-signer did not find the rule signed"; }
+  kill "$agent_pid"
   $E2E_PSQL -qc "UPDATE ento_peers SET user_id = '', user_login = '', user_name = '', login_at = NULL, person_approved = false,
     person_active = false, person_groups = '{}'" \
     -c "UPDATE ento_state SET version = version + 1 WHERE id = 1" -c "SELECT pg_notify('ento_changes', '')" >/dev/null
@@ -737,7 +765,7 @@ moved_rule=1
 sudo ip route replace 10.200.3.0/24 dev ento-vb src 10.200.0.9
 sudo ip netns exec ento-b iptables -I INPUT -p udp -s 10.200.0.0/24 -m conntrack --ctstate NEW -j DROP
 "$bin" control run --name ctl-1 --key-file "$work/control.key" --listen-port 51821 \
-  --endpoint 10.200.0.9:51821 --dns-domain e2e.internal --record-domain e2e.test >> "$work/control.log" 2>&1 &
+  --endpoint 10.200.0.9:51821 --dns-domain e2e.internal --record-domain e2e.test "${cosign[@]}" >> "$work/control.log" 2>&1 &
 ctl_pid=$!
 for _ in $(seq 1 50); do [[ "$(grep -c "control node ctl-1 up" "$work/control.log")" == 2 ]] && break; sleep 0.2; done
 [[ "$(grep -c "control node ctl-1 up" "$work/control.log")" == 2 ]] || { tail -5 "$work/control.log"; fail "the control node did not start again"; }
@@ -755,5 +783,9 @@ sudo python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); sys.exit(0 if 
 # The devices decided their peers' rights themselves from every map (rights.Check, 0.65) and agreed.
 if grep -h "rights decided here differ" "$work"/agent-*.log; then fail "an agent decided its peers' rights otherwise"; fi
 if grep "rights decided on" "$work/control.log"; then fail "the control node heard of rights decided otherwise"; fi
+# ... and each checked its part of the rights two of the three co-signers signed (0.67).
+for x in a b; do grep -q "signed by a majority of the co-signers" "$work/agent-$x.log" || fail "agent $x saw no signed rights"; done
+grep -q "rights signed by 2 of 3 co-signers" "$work/control.log" || fail "the control node did not say a co-signer is missing"
+grep -q "co-signer of e2e.test: rights [0-9]*: device .* added (needs an invitation" "$work/cs-1.log" || fail "the co-signer did not say what a new device needs"
 
 printf '\nPASS\n'

@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS ento_state (
 	version bigint NOT NULL
 );
 INSERT INTO ento_state (id, version) VALUES (1, 1) ON CONFLICT DO NOTHING;
+ALTER TABLE ento_state ADD COLUMN IF NOT EXISTS rights_count bigint NOT NULL DEFAULT 0;
+ALTER TABLE ento_state ADD COLUMN IF NOT EXISTS rights_root bytea NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS ento_control_nodes (
 	name       text PRIMARY KEY,
 	public_key text NOT NULL UNIQUE,
@@ -76,6 +78,7 @@ CREATE TABLE IF NOT EXISTS ento_policies (
 );
 ALTER TABLE ento_tokens ADD COLUMN IF NOT EXISTS authority text NOT NULL DEFAULT '';
 ALTER TABLE ento_peers ADD COLUMN IF NOT EXISTS authority text NOT NULL DEFAULT '';
+ALTER TABLE ento_peers ADD COLUMN IF NOT EXISTS invitation text NOT NULL DEFAULT '';
 ALTER TABLE ento_peers ADD COLUMN IF NOT EXISTS approved_until timestamptz;
 ALTER TABLE ento_peers ADD COLUMN IF NOT EXISTS login_at timestamptz;
 ALTER TABLE ento_peers ADD COLUMN IF NOT EXISTS suspended boolean NOT NULL DEFAULT false;
@@ -224,6 +227,19 @@ CREATE TABLE IF NOT EXISTS ento_update_policy (
 CREATE TABLE IF NOT EXISTS ento_release_offers (
 	version    text PRIMARY KEY,
 	offered_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ento_person_keys (
+	subject    text NOT NULL,
+	name       text NOT NULL,
+	key        text NOT NULL,
+	created_at timestamptz NOT NULL,
+	created_by text NOT NULL,
+	PRIMARY KEY (subject, key)
+);
+CREATE TABLE IF NOT EXISTS ento_signed_changes (
+	id         bigserial PRIMARY KEY,
+	created_at timestamptz NOT NULL,
+	body       bytea NOT NULL
 );
 CREATE TABLE IF NOT EXISTS ento_dns_forwards (
 	zone       text PRIMARY KEY,
@@ -483,6 +499,15 @@ func (p *Postgres) Version(ctx context.Context) (int64, error) {
 	return v, err
 }
 
+func (p *Postgres) RightsCount(ctx context.Context, root []byte) (uint64, error) {
+	var n int64
+	err := p.pool.QueryRow(ctx, `UPDATE ento_state SET
+		rights_count = CASE WHEN rights_count > 0 AND rights_root = $1 THEN rights_count ELSE rights_count + 1 END,
+		rights_root = $1
+		WHERE id = 1 RETURNING rights_count`, root).Scan(&n)
+	return uint64(n), err
+}
+
 func isUniqueViolation(err error) bool {
 	var pe *pgconn.PgError
 	return errors.As(err, &pe) && pe.Code == "23505"
@@ -658,10 +683,10 @@ func (p *Postgres) Redeem(ctx context.Context, temp netip.Addr, key wgtypes.Key,
 		var tokenID int64
 		var groups []string
 		var approve, admin, replace bool
-		var authority, name string
-		err := tx.QueryRow(ctx, `SELECT id, groups, approve, admin, authority, name, replace_name FROM ento_tokens
+		var authority, name, invitation string
+		err := tx.QueryRow(ctx, `SELECT id, groups, approve, admin, authority, name, replace_name, public_key FROM ento_tokens
 			WHERE temp_address = $1 AND redeemed_at IS NULL AND expires_at > $2`, temp.String(), now).
-			Scan(&tokenID, &groups, &approve, &admin, &authority, &name, &replace)
+			Scan(&tokenID, &groups, &approve, &admin, &authority, &name, &replace, &invitation)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, ErrTokenUnusable
 		}
@@ -673,6 +698,9 @@ func (p *Postgres) Redeem(ctx context.Context, temp netip.Addr, key wgtypes.Key,
 		}
 		peer = Peer{PublicKey: key, ReportedHostname: names.Reported(hostname), OS: os, CreatedAt: now,
 			Machine: Rights{Approved: approve, Admin: admin, Groups: nonNil(groups)}}
+		if authority == "" {
+			peer.Invitation = invitation
+		}
 		if grant != nil && grant.Hostname != "" {
 			peer.ReportedHostname = names.Reported(grant.Hostname)
 		}
@@ -776,10 +804,10 @@ func (p *Postgres) Redeem(ctx context.Context, temp netip.Addr, key wgtypes.Key,
 		peer.apply(PeerUpdate{})
 		err = tx.QueryRow(ctx, `INSERT INTO ento_peers
 			(public_key, address, hostname, reported_hostname, os, approved, admin, groups, created_at, authority, user_name,
-			approved_until, authority_device)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id`,
+			approved_until, authority_device, invitation)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id`,
 			key.String(), addr.String(), peer.Hostname, peer.ReportedHostname, os, peer.Machine.Approved, peer.Machine.Admin, peer.Machine.Groups, now,
-			peer.Authority, peer.UserName, until, peer.AuthorityDevice).Scan(&peer.ID)
+			peer.Authority, peer.UserName, until, peer.AuthorityDevice, peer.Invitation).Scan(&peer.ID)
 		if isUniqueViolation(err) {
 			return false, ErrKeyInUse
 		}
@@ -794,7 +822,7 @@ func (p *Postgres) Redeem(ctx context.Context, temp netip.Addr, key wgtypes.Key,
 	return peer, err
 }
 
-const peerColumns = `id, public_key, address, hostname, reported_hostname, os, approved, admin, groups, endpoint, user_id, user_name, created_at, last_seen, authority, approved_until, login_at, suspended, operator, authority_device, user_login, person_approved, person_admin, person_operator, person_groups, person_active, person_since, person_activity_at, person_reports, boot_id`
+const peerColumns = `id, public_key, address, hostname, reported_hostname, os, approved, admin, groups, endpoint, user_id, user_name, created_at, last_seen, authority, approved_until, login_at, suspended, operator, authority_device, user_login, person_approved, person_admin, person_operator, person_groups, person_active, person_since, person_activity_at, person_reports, boot_id, invitation`
 
 // effectiveApproved is a device's approval in SQL (Peer.derive).
 const effectiveApproved = `(NOT suspended AND NOT (groups && ARRAY['device:isolated','isolated']::text[]) AND (approved OR (person_active AND person_approved)))`
@@ -806,7 +834,7 @@ func scanPeer(row pgx.Row) (Peer, error) {
 	if err := row.Scan(&p.ID, &key, &addr, &p.Hostname, &p.ReportedHostname, &p.OS, &p.Machine.Approved, &p.Machine.Admin,
 		&p.Machine.Groups, &p.Endpoint, &p.User, &p.UserName, &p.CreatedAt, &lastSeen, &p.Authority, &until, &loginAt,
 		&p.Suspended, &p.Machine.Operator, &p.AuthorityDevice, &p.UserLogin, &p.Person.Approved, &p.Person.Admin,
-		&p.Person.Operator, &p.Person.Groups, &p.Person.Active, &since, &activity, &p.Person.Reports, &p.BootID); err != nil {
+		&p.Person.Operator, &p.Person.Groups, &p.Person.Active, &since, &activity, &p.Person.Reports, &p.BootID, &p.Invitation); err != nil {
 		return p, err
 	}
 	if since != nil {
@@ -2649,6 +2677,69 @@ func (p *Postgres) AddDNSForward(ctx context.Context, f DNSForward) error {
 		}
 		return err == nil, err
 	})
+}
+
+func (p *Postgres) PersonKeys(ctx context.Context) ([]PersonKey, error) {
+	rows, err := p.pool.Query(ctx, `SELECT subject, name, key, created_at, created_by FROM ento_person_keys ORDER BY subject, key`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PersonKey
+	for rows.Next() {
+		var k PersonKey
+		if err := rows.Scan(&k.Subject, &k.Name, &k.Key, &k.CreatedAt, &k.CreatedBy); err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+func (p *Postgres) AddPersonKey(ctx context.Context, k PersonKey) error {
+	return p.write(ctx, func(tx pgx.Tx) (bool, error) {
+		tag, err := tx.Exec(ctx, `INSERT INTO ento_person_keys (subject, name, key, created_at, created_by) VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT (subject, key) DO NOTHING`, k.Subject, k.Name, k.Key, k.CreatedAt, k.CreatedBy)
+		if err == nil && tag.RowsAffected() == 0 {
+			return false, ErrExists
+		}
+		return err == nil, err
+	})
+}
+
+func (p *Postgres) DeletePersonKey(ctx context.Context, subject, key string) error {
+	return p.write(ctx, func(tx pgx.Tx) (bool, error) {
+		tag, err := tx.Exec(ctx, `DELETE FROM ento_person_keys WHERE subject = $1 AND key = $2`, subject, key)
+		if err == nil && tag.RowsAffected() == 0 {
+			return false, ErrNotFound
+		}
+		return err == nil, err
+	})
+}
+
+func (p *Postgres) AddSignedChange(ctx context.Context, at time.Time, body []byte) error {
+	_, err := p.pool.Exec(ctx, `INSERT INTO ento_signed_changes (created_at, body) VALUES ($1, $2)`, at, body)
+	return err
+}
+
+func (p *Postgres) SignedChanges(ctx context.Context, since time.Time) ([][]byte, error) {
+	if _, err := p.pool.Exec(ctx, `DELETE FROM ento_signed_changes WHERE created_at < $1`, since); err != nil {
+		return nil, err
+	}
+	rows, err := p.pool.Query(ctx, `SELECT body FROM ento_signed_changes ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out [][]byte
+	for rows.Next() {
+		var b []byte
+		if err := rows.Scan(&b); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
 }
 
 func (p *Postgres) DeleteDNSForward(ctx context.Context, zone string) error {

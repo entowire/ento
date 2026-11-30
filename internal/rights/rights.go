@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"entowire.com/ento/internal/api"
 	"entowire.com/ento/internal/ports"
 )
 
@@ -207,4 +208,32 @@ func RouteAccess(d Device, route string, rules []Rule, ps Posture) ([]string, bo
 		return nil, false
 	}
 	return ports.Union(lists...), true
+}
+
+// isolatedGroups are the names of the built-in device group isolated (the second from networks
+// older than 0.44): a device in it has no rights, whoever is signed in on it (constitution 4.3).
+var isolatedGroups = []string{DevicePrefix + "isolated", "isolated"}
+
+// Compose is a device's rights from its signed leaves (api.DeviceLeaf, its session and posture, nil
+// when it has none), as the control nodes derive them: its groups, and its person's while they are
+// signed in on it unless it is isolated; with self, its machine layer's alone too.
+func Compose(d api.DeviceLeaf, s *api.SessionLeaf, p *api.PostureLeaf, self bool) api.RightsDevice {
+	isolated := slices.ContainsFunc(d.Groups, func(g string) bool { return slices.Contains(isolatedGroups, g) })
+	out := api.RightsDevice{Groups: slices.Clone(d.Groups)}
+	if s != nil && !isolated {
+		for _, g := range s.Groups {
+			if !slices.Contains(out.Groups, g) {
+				out.Groups = append(out.Groups, g)
+			}
+		}
+		out.PersonOn = s.Person != ""
+	}
+	if p != nil {
+		out.Passes = p.Passes
+	}
+	if self {
+		out.MachineGroups = slices.Clone(d.Groups)
+		out.MachineApproved = d.Approved && !isolated && !d.Suspended
+	}
+	return out
 }

@@ -226,6 +226,10 @@ type Peer struct {
 	// BootID identifies the device's current boot, as it last reported it: a new one ends the person
 	// layer (nothing a person opened survives a restart).
 	BootID string
+	// Invitation is the public key of the invitation (Token.PublicKey) the device joined with (0.69;
+	// none before, nor for an authority's devices): the co-signers check that an administrator
+	// signed it (constitution 8.4).
+	Invitation string
 }
 
 // IsolatedGroups are the names of the built-in device group isolated (the second from networks
@@ -284,6 +288,14 @@ const PersonReopen = 7 * 24 * time.Hour
 func (p Peer) Reopenable(now time.Time) bool {
 	return p.User != "" && p.Authority == "" && !p.Suspended && p.Person.Approved && !p.LoginAt.IsZero() &&
 		now.Sub(p.LoginAt) <= PersonReopen
+}
+
+// With is the device as it will be once u is applied: what a change of rights a person signs
+// makes of it (0.69), seen before it is made.
+func (p Peer) With(u PeerUpdate) Peer {
+	p.Machine.Groups = slices.Clone(p.Machine.Groups)
+	p.apply(u)
+	return p
 }
 
 // apply changes the layers and fields an update names, then derives the effective rights.
@@ -711,6 +723,10 @@ type Store interface {
 
 	// Version returns the current state version.
 	Version(ctx context.Context) (int64, error)
+	// RightsCount returns the count of the network's signed rights whose root is root (0.67,
+	// package signed): the last one's, if its root was root; otherwise the next, now root's. Every
+	// control node so gives the same rights the same count, and new rights a higher one.
+	RightsCount(ctx context.Context, root []byte) (uint64, error)
 
 	// RegisterControlNode inserts or updates a control node by name. A new node gets the first free
 	// control address; an existing node keeps its address.
@@ -740,6 +756,18 @@ type Store interface {
 	DNSForwards(ctx context.Context) ([]DNSForward, error)
 	AddDNSForward(ctx context.Context, f DNSForward) error
 	DeleteDNSForward(ctx context.Context, zone string) error
+
+	// PersonKeys are the SSH keys people sign changes of rights with (0.69; constitution 2.1, 8.4),
+	// by subject then key; AddPersonKey adds one (ErrExists if the person has it), DeletePersonKey
+	// removes one (ErrNotFound). Both are changes of the network's rights: they bump the version.
+	PersonKeys(ctx context.Context) ([]PersonKey, error)
+	AddPersonKey(ctx context.Context, k PersonKey) error
+	DeletePersonKey(ctx context.Context, subject, key string) error
+	// AddSignedChange keeps a change of rights a person signed (0.69, JSON), for the co-signers;
+	// SignedChanges returns those kept since a time, oldest first, and forgets older ones. Neither is
+	// a change of the network by itself (the change it signs is).
+	AddSignedChange(ctx context.Context, at time.Time, body []byte) error
+	SignedChanges(ctx context.Context, since time.Time) ([][]byte, error)
 
 	// UpdatePolicy is how the network's devices take new releases (0.37); a network that never set
 	// one updates automatically (Mode "auto"). SetUpdatePolicy replaces it (maps are sent again).
@@ -977,6 +1005,17 @@ type Store interface {
 type DNSRecord struct {
 	Name      string
 	Address   netip.Addr
+	CreatedAt time.Time
+	CreatedBy string
+}
+
+// PersonKey is an SSH key a person signs changes of rights with: their subject at the identity
+// provider (what a device's session names them by), the name they were known by when it was added,
+// and the key (an authorized_keys line, type and key only).
+type PersonKey struct {
+	Subject   string
+	Name      string
+	Key       string
 	CreatedAt time.Time
 	CreatedBy string
 }

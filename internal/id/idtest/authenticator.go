@@ -126,3 +126,13 @@ func (a *Authenticator) PublicKey() (x, y []byte) {
 	a.key.PublicKey.Y.FillBytes(y)
 	return x, y
 }
+
+// COSEKey is the credential's public key as a COSE key (what a relying party keeps of it).
+func (a *Authenticator) COSEKey() []byte {
+	x, y := a.PublicKey()
+	b, err := cbor.Marshal(map[int]any{1: 2, 3: -7, -1: 1, -2: x, -3: y})
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	return b
+}

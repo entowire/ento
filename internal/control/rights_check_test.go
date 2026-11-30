@@ -1,6 +1,7 @@
 package control
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"sync"
@@ -30,7 +31,7 @@ func TestMain(m *testing.M) {
 		}
 	}
 	code := m.Run()
-	if code == 0 && checked == 0 && !testing.Short() {
+	if code == 0 && checked == 0 && !testing.Short() && flag.Lookup("test.run").Value.String() == "" {
 		fmt.Fprintln(os.Stderr, "no map with peers and rights was checked")
 		code = 1
 	}

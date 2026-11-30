@@ -75,6 +75,7 @@ func (s *Server) startID() error {
 	if o := s.cfg.OIDC; o != nil && o.Issuer == IDIssuer(cfg.Name) {
 		// The device's own sign-in (here.go): with the built-in client, served by startHere.
 		idc.Here, idc.HereOrigin, idc.HereClient = s, hereOrigin(cfg.Name), o.ClientID
+		idc.Network, idc.KeepProof = s.networkName(), s.keepProof
 	}
 	p, err := entoid.New(idc)
 	if err != nil {

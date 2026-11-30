@@ -14,6 +14,7 @@ import (
 
 	"entowire.com/ento/internal/api"
 	entoid "entowire.com/ento/internal/id"
+	"entowire.com/ento/internal/signed"
 	"entowire.com/ento/internal/store"
 )
 
@@ -256,6 +257,9 @@ func (s *Server) handleAddPerson(w http.ResponseWriter, r *http.Request, self st
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if !req.NoLink && s.id != nil && !s.changeGate(w, r, self, []api.ChangeOp{s.setupOp(strings.ToLower(req.Email))}) {
+		return
+	}
 	p, err := s.people.create(r.Context(), req)
 	if err != nil {
 		respondPeopleErr(w, err)
@@ -302,6 +306,23 @@ func (s *Server) handleUpdatePerson(w http.ResponseWriter, r *http.Request, self
 	if req.Groups != nil {
 		if err := s.checkPersonFits(r.Context(), u, *req.Groups); err != nil {
 			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
+	}
+	if s.id != nil && (req.Groups != nil || req.Enabled != nil) {
+		// A change of the person's rights (0.69): their leaf as it will be, signed.
+		x, err := s.personLeaf(r.Context(), u.ID)
+		if err != nil {
+			s.respondStoreErr(w, err)
+			return
+		}
+		if req.Groups != nil {
+			x.Groups = slices.Sorted(slices.Values(*req.Groups))
+		}
+		if req.Enabled != nil {
+			x.Disabled = !*req.Enabled
+		}
+		if !s.changeGate(w, r, self, []api.ChangeOp{personLeafOp(x)}) {
 			return
 		}
 	}
@@ -389,6 +410,9 @@ func (s *Server) handlePersonSetup(w http.ResponseWriter, r *http.Request, self 
 	if si.Password || si.Passkeys > 0 || si.TOTP {
 		s.audit(r, &self, "person_setup_link", "person "+u.Email+": the account has a way to sign in", "denied")
 		writeErr(w, http.StatusConflict, u.Email+" can still sign in (a password, a passkey or an authenticator app): a setup link would take the account over")
+		return
+	}
+	if !s.changeGate(w, r, self, []api.ChangeOp{s.setupOp(u.Email)}) {
 		return
 	}
 	link, err := s.people.setupLink(r.Context(), u.ID)
@@ -803,4 +827,10 @@ func (s *Server) accountPage() string {
 		return ""
 	}
 	return s.people.accountPage()
+}
+
+// setupOp is the change a setup link for the person with e-mail address email is (0.69): they may
+// add a passkey with it, while it lasts.
+func (s *Server) setupOp(email string) api.ChangeOp {
+	return api.NewChangeOp(api.ChangeSet, signed.KindSetup, api.SetupOp{Email: email, TTL: int64(entoid.DefaultSetupLink / time.Second)})
 }

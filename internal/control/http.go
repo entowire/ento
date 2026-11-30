@@ -21,6 +21,7 @@ import (
 	"entowire.com/ento/internal/names"
 	"entowire.com/ento/internal/psk"
 	"entowire.com/ento/internal/reqsig"
+	"entowire.com/ento/internal/signed"
 	"entowire.com/ento/internal/store"
 	"entowire.com/ento/internal/token"
 )
@@ -50,6 +51,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST "+api.PathDNSForwards, s.adminOnly(s.handleAddDNSForward))
 	mux.HandleFunc("DELETE "+api.PathDNSForwards+"/{zone}", s.adminOnly(s.handleDeleteDNSForward))
 	mux.HandleFunc("PUT "+api.PathDNSDomain, s.adminOnly(s.handleSetDNSDomain))
+	mux.HandleFunc("GET "+api.PathPersonKeys, s.adminOnly(s.handleListPersonKeys))
+	mux.HandleFunc("POST "+api.PathPersonKeys, s.adminOnly(s.handleAddPersonKey))
+	mux.HandleFunc("DELETE "+api.PathPersonKeys, s.adminOnly(s.handleDeletePersonKey))
 	mux.HandleFunc("POST "+api.PathApprovals, s.keyHolder(false, s.handleRequestApproval))
 	mux.HandleFunc("GET "+api.PathApprovals, s.keyHolder(false, s.handlePendingApprovals))
 	mux.HandleFunc("GET "+api.PathApprovals+"/{id}", s.keyHolder(false, s.handleApprovalStatus))
@@ -499,6 +503,11 @@ func (s *Server) handleNetMap(w http.ResponseWriter, r *http.Request, self store
 	if err == nil {
 		nm.DNS, err = s.dnsConfig(r.Context(), nm)
 	}
+	if err == nil {
+		if serr := s.addSigned(r.Context(), &nm, self); serr != nil {
+			s.cfg.Logf("netmap: signed rights: %v", serr) // in shadow: the map goes without them
+		}
+	}
 	if err != nil {
 		s.cfg.Logf("netmap: %v", err)
 		writeErr(w, http.StatusInternalServerError, "internal error")
@@ -568,6 +577,14 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request, self 
 		}
 	} else if req.Words {
 		qrDomain = s.cfg.RecordDomain
+	}
+	ttl := time.Duration(req.TTLSeconds) * time.Second
+	if ttl <= 0 {
+		ttl = time.Hour // IssueToken's
+	}
+	if !s.changeGate(w, r, self, []api.ChangeOp{api.NewChangeOp(api.ChangeSet, signed.KindInvite,
+		api.InvitationOp{Groups: req.Groups, Approve: req.Approve, Admin: req.Admin, TTL: int64(ttl / time.Second)})}) {
+		return
 	}
 	tok, t, err := IssueToken(r.Context(), s.cfg.Store, TokenOptions{Groups: req.Groups, Approve: req.Approve,
 		Admin: req.Admin, TTL: time.Duration(req.TTLSeconds) * time.Second, CreatedBy: peerLabel(self),
@@ -999,6 +1016,9 @@ func (s *Server) handleUpdatePeer(w http.ResponseWriter, r *http.Request, self s
 		off := false
 		u.PersonActive = &off
 	}
+	if after := current.With(u); !sameDeviceLeaf(current, after) && !s.changeGate(w, r, self, []api.ChangeOp{deviceOp(after)}) {
+		return
+	}
 	p, err := s.cfg.Store.UpdatePeer(r.Context(), id, u)
 	if err != nil {
 		s.respondStoreErr(w, err)
@@ -1080,6 +1100,18 @@ func (s *Server) handleSuspendUser(w http.ResponseWriter, r *http.Request, self 
 		action = "user_resumed"
 	}
 	res := api.SuspendUserResult{User: req.User, Changed: []api.PeerInfo{}, Skipped: []api.SkippedDevice{}}
+	// The devices it changes, signed as one change of rights (changes.go).
+	var ops []api.ChangeOp
+	for _, p := range peers {
+		mine := p.Authority == "" && (p.User == req.User || (p.UserName != "" && strings.EqualFold(p.UserName, req.User)))
+		if mine && p.ID != self.ID && mayOperate(self, p) && p.Suspended != req.Suspended {
+			suspended := req.Suspended
+			ops = append(ops, deviceOp(p.With(store.PeerUpdate{Suspended: &suspended})))
+		}
+	}
+	if !s.changeGate(w, r, self, ops) {
+		return
+	}
 	var names []string
 	for _, p := range peers {
 		if p.Authority != "" || !(p.User == req.User || (p.UserName != "" && strings.EqualFold(p.UserName, req.User))) {
@@ -1135,6 +1167,12 @@ func (s *Server) handleDeletePeer(w http.ResponseWriter, r *http.Request, self s
 	if id == self.ID {
 		writeErr(w, http.StatusBadRequest, "an admin cannot delete itself")
 		return
+	}
+	if gone, err := s.peerByID(r.Context(), id); err == nil {
+		op := api.NewChangeOp(api.ChangeRemove, signed.KindDevice, api.DeviceLeaf{Key: gone.PublicKey.String()})
+		if !s.changeGate(w, r, self, []api.ChangeOp{op}) {
+			return
+		}
 	}
 	if err := s.cfg.Store.DeletePeer(r.Context(), id); err != nil {
 		s.respondStoreErr(w, err)
@@ -1232,6 +1270,9 @@ func (s *Server) handleAddPolicy(w http.ResponseWriter, r *http.Request, self st
 			}
 		}
 	}
+	if !s.changeGate(w, r, self, []api.ChangeOp{ruleOp(api.ChangeSet, candidate)}) {
+		return
+	}
 	p, err := s.cfg.Store.AddPolicy(r.Context(), candidate)
 	if noSuchCheck(w, err) {
 		return
@@ -1291,6 +1332,11 @@ func (s *Server) handleSetPolicyRules(w http.ResponseWriter, r *http.Request, se
 		writeErr(w, http.StatusForbidden, "only admins change a policy that requires posture checks")
 		return
 	}
+	after := before
+	after.OneWay, after.Ports = true, rules
+	if !s.changeGate(w, r, self, []api.ChangeOp{ruleOp(api.ChangeRemove, before), ruleOp(api.ChangeSet, after)}) {
+		return
+	}
 	p, err := s.cfg.Store.SetPolicyRules(r.Context(), id, true, rules)
 	if err != nil {
 		s.respondStoreErr(w, err)
@@ -1318,6 +1364,9 @@ func (s *Server) handleDeletePolicy(w http.ResponseWriter, r *http.Request, self
 	if len(p.Posture) > 0 && !self.Admin {
 		s.audit(r, &self, "policy_deleted", policyLabel(p), "denied")
 		writeErr(w, http.StatusForbidden, "only admins remove a policy that requires posture checks")
+		return
+	}
+	if !s.changeGate(w, r, self, []api.ChangeOp{ruleOp(api.ChangeRemove, p)}) {
 		return
 	}
 	if err := s.cfg.Store.DeletePolicy(r.Context(), id); err != nil {
@@ -1390,9 +1439,9 @@ func (s *Server) handleLoginStart(w http.ResponseWriter, r *http.Request, self s
 		if hint == "" && strings.Contains(self.UserName, "@") {
 			hint = self.UserName
 		}
-		start, err = s.oidc.startApp(r.Context(), self.ID, req.Redirect, hint)
+		start, err = s.oidc.startApp(r.Context(), self.ID, req.Redirect, hint, s.signInParams(self))
 	} else {
-		start, err = s.oidc.start(r.Context(), self.ID, s.loginDone(self))
+		start, err = s.oidc.start(r.Context(), self.ID, s.signInParams(self), s.loginDone(self))
 	}
 	if err != nil {
 		s.cfg.Logf("sso login start: %v", err)

@@ -102,7 +102,7 @@ func buildNetMap(ctx context.Context, st store.Store, space ipam.Space, self sto
 		addMachineAccess(&nm, self.MachineOnly(), peers, routes, policies, ps)
 	}
 	nm.Filter = true
-	addRights(&nm, self, peers, policies, ps)
+	addRights(&nm, self, peers, routes, policies, ps)
 	if err := addPairKeys(ctx, st, &nm, self, peers, time.Now()); err != nil {
 		return api.NetMap{}, err
 	}
@@ -115,32 +115,26 @@ func buildNetMap(ctx context.Context, st store.Store, space ipam.Space, self sto
 // addRights says what self's peers' rights were decided from (api.MapRights), for the device to
 // decide them itself (rights.Check, 0.65): self, each peer in its map, the rules that name self (or
 // its machine layer alone), and the posture checks each passes among those the rules name.
-func addRights(nm *api.NetMap, self store.Peer, peers []store.Peer, policies []store.Policy, ps *postureState) {
+func addRights(nm *api.NetMap, self store.Peer, peers []store.Peer, routes []store.Route, policies []store.Policy, ps *postureState) {
 	machine := self.MachineOnly()
-	var checks []string
+	gateways := routeGateways(routes, peers)
+	served := map[string]bool{} // the destinations of the routes self is the gateway of
+	for _, rt := range routes {
+		if gw, ok := gateways[rt.Name]; ok && gw.ID == self.ID {
+			served[routePrefix+rt.Name] = true
+		}
+	}
+	checks := ruleChecks(policies)
 	r := &api.MapRights{Peers: map[string]api.RightsDevice{}}
 	for _, pol := range policies {
 		names := func(p store.Peer) bool { return inGroup(p, pol.Source) || inGroup(p, pol.Destination) }
-		if !names(self) && !names(machine) {
+		if !names(self) && !names(machine) && !served[pol.Destination] {
 			continue
 		}
-		r.Rules = append(r.Rules, api.RightsRule{Source: pol.Source, Destination: pol.Destination, Posture: pol.Posture,
-			OneWay: pol.OneWay, Ports: pol.Ports})
-		checks = append(checks, pol.Posture...)
+		r.Rules = append(r.Rules, rightsRule(pol))
 	}
-	slices.Sort(checks)
-	checks = slices.Compact(checks)
-	of := func(p store.Peer) api.RightsDevice {
-		d := api.RightsDevice{Groups: p.Groups, PersonOn: personOn(p)}
-		for _, c := range checks {
-			if ps.passes(p, []string{c}) {
-				d.Passes = append(d.Passes, c)
-			}
-		}
-		return d
-	}
-	r.Self = of(self)
-	r.Self.MachineGroups, r.Self.MachineApproved = machine.Groups, machine.Approved
+	of := func(p store.Peer) api.RightsDevice { return rightsDevice(p, checks, ps, false) }
+	r.Self = rightsDevice(self, checks, ps, true)
 	byKey := make(map[string]store.Peer, len(peers))
 	for _, p := range peers {
 		byKey[p.PublicKey.String()] = p
@@ -150,7 +144,53 @@ func addRights(nm *api.NetMap, self store.Peer, peers []store.Peer, policies []s
 			r.Peers[e.PublicKey] = of(withIsolation(p))
 		}
 	}
+	for _, rt := range routes {
+		gw, ok := gateways[rt.Name]
+		if _, inMap := r.Peers[gw.PublicKey.String()]; !ok || gw.ID != self.ID && !inMap {
+			continue
+		}
+		e := rightsRoute(rt, gw)
+		if gw.ID == self.ID {
+			e.Gateway = ""
+		}
+		r.Routes = append(r.Routes, e)
+	}
 	nm.Rights = r
+}
+
+// ruleChecks are the posture checks the rules name, sorted.
+func ruleChecks(policies []store.Policy) []string {
+	var checks []string
+	for _, pol := range policies {
+		checks = append(checks, pol.Posture...)
+	}
+	slices.Sort(checks)
+	return slices.Compact(checks)
+}
+
+// rightsDevice is p as the rules see it (api.RightsDevice): with its machine layer alone when
+// machine is set (a map's own device; every device's signed leaf).
+func rightsDevice(p store.Peer, checks []string, ps *postureState, machine bool) api.RightsDevice {
+	d := api.RightsDevice{Groups: p.Groups, PersonOn: personOn(p)}
+	for _, c := range checks {
+		if ps.passes(p, []string{c}) {
+			d.Passes = append(d.Passes, c)
+		}
+	}
+	if machine {
+		m := p.MachineOnly()
+		d.MachineGroups, d.MachineApproved = m.Groups, m.Approved
+	}
+	return d
+}
+
+func rightsRule(pol store.Policy) api.RightsRule {
+	return api.RightsRule{Source: pol.Source, Destination: pol.Destination, Posture: pol.Posture, OneWay: pol.OneWay, Ports: pol.Ports}
+}
+
+func rightsRoute(rt store.Route, gw store.Peer) api.RightsRoute {
+	return api.RightsRoute{Name: rt.Name, Networks: networkStrings(rt.Networks), Exit: rt.Exit, Default: rt.Default,
+		Gateway: gw.PublicKey.String()}
 }
 
 // carrier is the gateway that carries plain peer p (Constitution 6), if it can: approved, not

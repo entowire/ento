@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"entowire.com/ento/internal/api"
 	"entowire.com/ento/internal/id/idtest"
 	"entowire.com/ento/internal/store"
 )
@@ -27,6 +28,10 @@ func (h *fakeHere) HereDevice(r *http.Request) (string, string) {
 		return d, ""
 	}
 	return "", "Open this page on the device itself."
+}
+
+func (h *fakeHere) HereStatement(*http.Request) (api.SessionStatement, bool) {
+	return api.SessionStatement{}, false
 }
 
 func (h *fakeHere) HereSignedIn(r *http.Request, x store.IDPerson, idToken, refresh, then string) (string, error) {

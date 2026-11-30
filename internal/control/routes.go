@@ -28,6 +28,7 @@ import (
 	"entowire.com/ento/internal/api"
 	"entowire.com/ento/internal/names"
 	"entowire.com/ento/internal/rights"
+	"entowire.com/ento/internal/signed"
 	"entowire.com/ento/internal/store"
 )
 
@@ -362,6 +363,13 @@ func (s *Server) handleAddRoute(w http.ResponseWriter, r *http.Request, self sto
 		return
 	}
 	rt := store.Route{Name: req.Name, Networks: nets, Via: req.Via, Exit: req.Exit, Default: req.Default, CreatedAt: time.Now(), CreatedBy: peerLabel(self)}
+	var ops []api.ChangeOp
+	if gw, err := s.peerNamed(r.Context(), req.Via); err == nil && gw.Approved && !gw.Suspended {
+		ops = append(ops, api.NewChangeOp(api.ChangeSet, signed.KindRoute, rightsRoute(rt, gw)))
+	}
+	if !s.changeGate(w, r, self, ops) {
+		return
+	}
 	if err := s.cfg.Store.AddRoute(r.Context(), rt); err != nil {
 		if errors.Is(err, store.ErrExists) {
 			writeErr(w, http.StatusConflict, "a route of that name exists")
@@ -393,6 +401,9 @@ func (s *Server) handleDeleteRoute(w http.ResponseWriter, r *http.Request, self 
 	}
 	if i := slices.IndexFunc(policies, func(p store.Policy) bool { return p.Destination == routePrefix+name }); i >= 0 {
 		writeErr(w, http.StatusConflict, fmt.Sprintf("policy %d leads to this route: remove it first", policies[i].ID))
+		return
+	}
+	if !s.changeGate(w, r, self, []api.ChangeOp{api.NewChangeOp(api.ChangeRemove, signed.KindRoute, api.RightsRoute{Name: name})}) {
 		return
 	}
 	if err := s.cfg.Store.DeleteRoute(r.Context(), name); err != nil {

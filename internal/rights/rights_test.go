@@ -89,7 +89,7 @@ func TestCheck(t *testing.T) {
 		Self: api.Self{PersonActive: true},
 		Peers: []api.Peer{
 			{PublicKey: "k1", Hostname: "laptop", Accept: []string{"tcp/22"}},
-			{PublicKey: "k2", Hostname: "printer"},
+			{PublicKey: "k2", Hostname: "printer", Machine: []string{"tcp/9100"}},
 		},
 		Rights: &api.MapRights{
 			Self: api.RightsDevice{Groups: []string{"device:servers"}, MachineGroups: []string{"device:servers"}, MachineApproved: true},
@@ -97,7 +97,10 @@ func TestCheck(t *testing.T) {
 				"k1": {Groups: []string{"device:laptops"}},
 				"k2": {Groups: []string{"device:printers"}},
 			},
-			Rules: []api.RightsRule{{Source: "device:laptops", Destination: "device:servers", OneWay: true, Ports: []string{"tcp/22"}}},
+			Rules: []api.RightsRule{
+				{Source: "device:laptops", Destination: "device:servers", OneWay: true, Ports: []string{"tcp/22"}},
+				{Source: "device:servers", Destination: "device:printers", OneWay: true, Ports: []string{"tcp/9100"}},
+			},
 		},
 	}
 	if d := Check(nm); d != "" {
@@ -115,5 +118,50 @@ func TestCheck(t *testing.T) {
 	nm.Rights = nil
 	if d := Check(nm); d != "" {
 		t.Fatalf("no rights: %q", d)
+	}
+}
+
+func TestCheckRoutes(t *testing.T) {
+	nm := api.NetMap{
+		Self: api.Self{Routes: []string{"10.1.0.0/24"}},
+		Peers: []api.Peer{
+			{PublicKey: "gw", Hostname: "office", Routes: []string{"192.168.1.0/24"}, Exits: []api.ExitOffer{{Route: "net", Default: true}}},
+			{PublicKey: "lp", Hostname: "laptop", RouteAccept: []api.RouteRule{{Network: "10.1.0.0/24", Ports: []string{"tcp/443"}}}},
+		},
+		Rights: &api.MapRights{
+			Self: api.RightsDevice{Groups: []string{"device:servers"}},
+			Peers: map[string]api.RightsDevice{
+				"gw": {Groups: []string{"device:gateways"}},
+				"lp": {Groups: []string{"device:laptops"}},
+			},
+			Rules: []api.RightsRule{
+				{Source: "device:servers", Destination: "route:office", Ports: []string{"all"}},
+				{Source: "device:servers", Destination: "route:net", Ports: []string{"all"}},
+				{Source: "device:laptops", Destination: "route:lab", Ports: []string{"tcp/443"}},
+			},
+			Routes: []api.RightsRoute{
+				{Name: "office", Networks: []string{"192.168.1.0/24"}, Gateway: "gw"},
+				{Name: "net", Exit: true, Default: true, Gateway: "gw"},
+				{Name: "lab", Networks: []string{"10.1.0.0/24"}}, // served by this device
+			},
+		},
+	}
+	if d := Check(nm); d != "" {
+		t.Fatalf("agreeing map: %s", d)
+	}
+	nm.Peers[0].Routes = append(nm.Peers[0].Routes, "172.16.0.0/16") // a route no rule gives
+	if d := Check(nm); d != "office: routes 192.168.1.0/24, the map 172.16.0.0/16,192.168.1.0/24" {
+		t.Fatalf("got %q", d)
+	}
+	nm.Peers[0].Routes = nm.Peers[0].Routes[:1]
+	nm.Peers[1].RouteAccept[0].Ports = []string{"all"}
+	if d := Check(nm); d != "laptop: route accept 10.1.0.0/24 tcp/443, the map 10.1.0.0/24 all" {
+		t.Fatalf("got %q", d)
+	}
+	nm.Peers[1].RouteAccept[0].Ports = []string{"tcp/443"}
+	nm.Rights.Rules = nm.Rights.Rules[:2] // the laptop no longer reaches lab: it has no reason to be here
+	nm.Peers[1].RouteAccept = nil
+	if d := Check(nm); d != "laptop: in the map, but no rule or route puts it there" {
+		t.Fatalf("got %q", d)
 	}
 }
