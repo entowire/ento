@@ -199,6 +199,8 @@ func controlCmd(ctx context.Context, args []string) (err error) {
 		cosigners := fs.String("cosigners", "", "the network's co-signers (0.67, in shadow): their URLs, comma-separated (http://ADDR:PORT); the control nodes have them sign the network's rights, and give each device its part")
 		enforceSigned := fs.Bool("enforce-signed", false, "the network's signed rights tell its devices to take their rights from them alone (0.71; constitution 8.3): a device that saw it keeps to it until signed rights say otherwise")
 		cosignerKeys := fs.String("cosigner-keys", "", "the co-signers' keys (ento cosign key), comma-separated, one for each of --cosigners")
+		cosignerNodes := fs.String("cosigner-nodes", "", "the co-signers as nodes of the network (0.72; constitution 8.6), one for each of --cosigners, comma-separated, each WIREGUARD-KEY@ADDRESS@ENDPOINT (ento cosign key; its --address; its public host:--wireguard-port)")
+		freshMinutes := fs.Int("fresh-minutes", 0, "how old the co-signers' freshness of a device's rights may be before it asks them itself (0.72; constitution 8.6; 0: 30 minutes)")
 		sessionMax := fs.Duration("session-max", 0, "with SSO: a device's person layer closes this long after it opened, even in use (0, the default: never)")
 		reopenServices := fs.String("reopen-services", strings.Join(control.DefaultReopenServices, ","), "sign-ins (PAM services) whose approval on another of the person's devices reopens a device's person layer, within 7 days of their last full sign-in on it")
 		updatesDir := fs.String("updates-dir", "", "offer the network's devices the release this node runs (0.37): its files are downloaded here, checked with this binary's keys, and served to enrolled devices; the network's policy (ento admin updates) decides who is offered it. Empty: no updates offered")
@@ -348,10 +350,34 @@ func controlCmd(ctx context.Context, args []string) (err error) {
 		if *attestRevocations != "" && *attestRevocations != "off" && !strings.HasPrefix(*attestRevocations, "https://") {
 			return errors.New("--attestation-revocations: an https:// address, or off")
 		}
+		var nodes []api.CosignerNode
+		if *cosignerNodes != "" {
+			keys := splitList(*cosignerKeys)
+			for i, n := range splitList(*cosignerNodes) {
+				parts := strings.Split(n, "@")
+				if len(parts) != 3 || i >= len(keys) {
+					return fmt.Errorf("--cosigner-nodes: %q: WIREGUARD-KEY@ADDRESS@ENDPOINT, one for each of --cosigner-keys", n)
+				}
+				if _, err := wgtypes.ParseKey(parts[0]); err != nil {
+					return fmt.Errorf("--cosigner-nodes: %q: %w", parts[0], err)
+				}
+				if a, err := netip.ParseAddr(parts[1]); err != nil || !space.Prefix.Contains(a) {
+					return fmt.Errorf("--cosigner-nodes: %q: not an address in the network", parts[1])
+				}
+				if _, err := netip.ParseAddrPort(parts[2]); err != nil {
+					return fmt.Errorf("--cosigner-nodes: %q: %w", parts[2], err)
+				}
+				nodes = append(nodes, api.CosignerNode{Key: keys[i], WireGuard: parts[0], Address: parts[1], Endpoint: parts[2]})
+			}
+			if len(nodes) != len(keys) {
+				return errors.New("--cosigner-nodes: one for each of --cosigner-keys")
+			}
+		}
 		srv, err := control.Start(ctx, control.Config{Name: *name, PrivateKey: key, ListenPort: *port, DNSDomain: domain, RecordDomain: recDomain, Forwards: named, ForwardPeople: forwardPeople,
 			AttestationRevocations: *attestRevocations, AndroidApps: apps, ServiceNames: services,
 			Endpoint: *endpoint, Space: space, Store: st, Changes: changes, OIDC: oidc, NoGateways: splitList(*noGateways), AdminGroups: splitList(*adminGroups), OperatorGroups: splitList(*operatorGroups), ViewerGroups: splitList(*viewerGroups),
 			Cosigners: splitList(*cosigners), CosignerKeys: splitList(*cosignerKeys), EnforceSigned: *enforceSigned,
+			CosignerNodes: nodes, FreshMinutes: *freshMinutes,
 			SessionIdle: *sessionIdle, SessionMax: *sessionMax, ReopenServices: splitList(*reopenServices), Hosts: parseHosts(*hosts), LinkForwards: forwards,
 			AdminUI: *adminUI, AdminUICert: *adminUICert, AdminUIKey: *adminUIKey, SignIn: signIn, ID: idCfg, Version: version, CloneResponse: *cloneResponse,
 			UpdatesDir: *updatesDir, Releases: *releases, UpdatesExcept: *updatesExcept})

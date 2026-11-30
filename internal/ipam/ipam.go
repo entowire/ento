@@ -1,7 +1,8 @@
 // Package ipam lays out the overlay address space of a deployment.
 //
-// The overlay network is an IPv4 /16. The first /24 is reserved for control nodes, the last /24 for
-// the temporary addresses of enrollment tokens, and peers get the addresses in between.
+// The overlay network is an IPv4 /16. The first /24 is reserved for control nodes (from .1) and
+// co-signers (from .241, CosignerAddress), the last /24 for the temporary addresses of enrollment
+// tokens, and peers get the addresses in between.
 package ipam
 
 import (
@@ -32,12 +33,19 @@ func (s Space) addr(third, fourth int) netip.Addr {
 
 // ControlAddresses returns the addresses reserved for control nodes, in allocation order.
 func (s Space) ControlAddresses() []netip.Addr {
-	out := make([]netip.Addr, 0, 254)
-	for i := 1; i <= 254; i++ {
+	out := make([]netip.Addr, 0, firstCosigner-1)
+	for i := 1; i < firstCosigner; i++ {
 		out = append(out, s.addr(0, i))
 	}
 	return out
 }
+
+// firstCosigner is the last byte of the first co-signer's address (CosignerAddress).
+const firstCosigner = 241
+
+// CosignerAddress is the address of a network's co-signer i (0, 1, 2: its members in order) as a
+// node of the network (constitution 8.6).
+func (s Space) CosignerAddress(i int) netip.Addr { return s.addr(0, firstCosigner+i) }
 
 // EnrollmentAddresses returns the addresses reserved for enrollment tokens, in allocation order.
 func (s Space) EnrollmentAddresses() []netip.Addr {

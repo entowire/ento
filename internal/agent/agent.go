@@ -441,8 +441,15 @@ type runner struct {
 	// lastSigned is the newest signed rights seen (rights.CheckSigned): older ones, and others with
 	// its count, are refused.
 	lastSigned *signed.Statement
-	// enforcing: the device takes its rights from its signed rights alone (enforce.go, 0.71).
+	// enforcing: the device takes its rights from its signed rights alone (enforce.go, 0.71);
+	// refused is why the last map was not applied, as last logged.
 	enforcing, enforcingRead bool
+	refused                  string
+	// fresh.go (0.72): the last signed rights verified, how stale they are ("": fresh), and the
+	// last map as the control nodes gave it (before enforce.go made it what its rights allow).
+	seen  *signedSeen
+	stale string
+	raw   api.NetMap
 	// clockOffset: the control nodes' clock less the device's, from the last map (pair keys switch
 	// by theirs); pairTimer re-applies the map when a pair's next key is due.
 	plainNoted  bool // plain.go: said once that this device cannot carry its plain peers
@@ -591,6 +598,7 @@ func (a *runner) reevaluate(ctx context.Context) {
 
 func (a *runner) loop(ctx context.Context) error {
 	backoff := time.Second
+	go a.watchFresh(ctx)
 	a.restoreMap()
 	for ctx.Err() == nil {
 		ctls := a.controls()
@@ -636,6 +644,9 @@ func (a *runner) loop(ctx context.Context) error {
 		if nm.Version != a.version {
 			a.cfg.Logf("network map v%d from %q: %d peers (approved: %v)", nm.Version, ctl.Name, len(nm.Peers), nm.Self.Approved)
 		}
+		a.mu.Lock()
+		a.raw = nm
+		a.mu.Unlock()
 		if enforced, ok := a.enforceSigned(nm); !ok {
 			sleepCtx(ctx, time.Second) // the map is not applied: the last one stays
 			continue
@@ -843,6 +854,16 @@ func (a *runner) apply(nm api.NetMap) error {
 	if !a.cut {
 		desired = append(desired, a.plainPeers(nm, controls, seen)...)
 	}
+	// The co-signers (constitution 8.6), whatever the plumbing says: their keys, addresses and
+	// endpoints are the signed rights'. Nothing they send is let in but answers (the filter).
+	desired = append(desired, a.cosignerPeers(status, func(pc PeerConfig) bool {
+		if controls[pc.PublicKey] || seen[pc.PublicKey] {
+			a.cfg.Logf("co-signer at %s left out: its key is a control node's or a peer's", pc.AllowedIPs[0].Addr())
+			return true
+		}
+		seen[pc.PublicKey] = true
+		return false
+	})...)
 	for k := range a.paths {
 		if !seen[k] {
 			delete(a.paths, k)

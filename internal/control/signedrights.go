@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -47,6 +48,11 @@ type signedState struct {
 	base *cosign.Base
 	// tried is when the co-signers were last asked to sign.
 	tried time.Time
+	// fresh is the co-signers' freshness of the rights of statement freshFor, asked for every
+	// cosign.FreshEvery (fresh.go, 0.72).
+	fresh    []signed.Fresh
+	freshFor signed.Statement
+	freshAt  time.Time
 }
 
 // leafIDs: a device by key, a rule by its form, a route by name.
@@ -60,6 +66,7 @@ func ruleLeafID(r api.RightsRule) string {
 }
 
 func routeLeafID(r api.RightsRoute) string { return "route " + r.Name + " " + r.Gateway }
+func nodeLeafID(key string) string         { return "cosigner " + key }
 
 // networkName is the network's name in its signed rights (and its co-signers' --network).
 func (s *Server) networkName() string {
@@ -255,8 +262,13 @@ func (s *Server) makeLeaves(ctx context.Context, st *signedState) error {
 	if err := add("roles", signed.KindRoles, s.rolesLeaf()); err != nil {
 		return err
 	}
-	if err := add("network", signed.KindNetwork, api.NetworkLeaf{Enforce: s.cfg.EnforceSigned}); err != nil {
+	if err := add("network", signed.KindNetwork, api.NetworkLeaf{Enforce: s.cfg.EnforceSigned, FreshMinutes: s.cfg.FreshMinutes}); err != nil {
 		return err
+	}
+	for _, n := range s.cfg.CosignerNodes {
+		if err := add(nodeLeafID(n.Key), signed.KindNode, n); err != nil {
+			return err
+		}
 	}
 	records, err := s.cfg.Store.DNSRecords(ctx)
 	if err != nil {
@@ -319,6 +331,9 @@ func (s *Server) addSigned(ctx context.Context, nm *api.NetMap, self store.Peer)
 	}
 	selfKey := self.PublicKey.String()
 	ids := []string{"network"}
+	for _, n := range s.cfg.CosignerNodes {
+		ids = append(ids, nodeLeafID(n.Key))
+	}
 	for _, k := range append([]string{selfKey}, mapKeys(nm.Rights.Peers)...) {
 		ids = append(ids, deviceLeafID(k), sessionLeafID(k), postureLeafID(k))
 	}
@@ -332,6 +347,9 @@ func (s *Server) addSigned(ctx context.Context, nm *api.NetMap, self store.Peer)
 		ids = append(ids, routeLeafID(r))
 	}
 	out := &api.SignedRights{Signed: *st.signed, Keys: s.cfg.CosignerKeys}
+	if st.freshFor == st.signed.Statement {
+		out.Fresh = st.fresh
+	}
 	for _, id := range ids {
 		l, ok := st.leaves[id]
 		if !ok {
@@ -526,4 +544,64 @@ func mapKeys[V any](m map[string]V) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+// freshEvery is how often the co-signers sign freshness: cosign.FreshEvery, or ENTO_FRESH_EVERY
+// (tests).
+func freshEvery() time.Duration {
+	if d, err := time.ParseDuration(os.Getenv("ENTO_FRESH_EVERY")); err == nil && d > 0 {
+		return d
+	}
+	return cosign.FreshEvery
+}
+
+// freshLoop has the co-signers sign the freshness of the newest signed rights (constitution 8.6,
+// 0.72): when they change, and every cosign.FreshEvery; maps carry it to the devices.
+func (s *Server) freshLoop(ctx context.Context) {
+	every := freshEvery()
+	t := time.NewTicker(min(15*time.Second, every/2))
+	defer t.Stop()
+	note := ""
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		st := &s.signedSt
+		st.mu.Lock()
+		var sg *signed.Signed
+		if st.signed != nil && (st.freshFor != st.signed.Statement || time.Since(st.freshAt) >= every) {
+			c := *st.signed
+			sg = &c
+		}
+		st.mu.Unlock()
+		if sg == nil {
+			continue
+		}
+		fctx, cancel := context.WithTimeout(ctx, cosign.Timeout)
+		fresh, errs := cosign.CollectFresh(fctx, &http.Client{}, s.cfg.Cosigners, *sg)
+		cancel()
+		n := ""
+		if since := signed.FreshSince(sg.Statement, fresh, s.cfg.CosignerKeys); since.IsZero() {
+			n = fmt.Sprintf("rights %d: freshness not signed by a majority", sg.Statement.Count)
+			if len(errs) > 0 {
+				n += " (" + strings.ReplaceAll(errors.Join(errs...).Error(), "\n", "; ") + ")"
+			}
+		} else {
+			st.mu.Lock()
+			if st.signed != nil && st.signed.Statement == sg.Statement {
+				st.fresh, st.freshFor, st.freshAt = fresh, sg.Statement, time.Now()
+			}
+			st.mu.Unlock()
+		}
+		if n != note {
+			if n == "" {
+				s.cfg.Logf("signed rights: freshness signed by a majority again")
+			} else {
+				s.cfg.Logf("signed rights: %s", n)
+			}
+			note = n
+		}
+	}
 }

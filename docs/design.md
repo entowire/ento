@@ -429,7 +429,8 @@ own leaves, each with the proof that it belongs to the root: the salts keep the 
 from saying what it holds. A device takes signed rights only with valid signatures of a majority
 of its co-signers (2 of 3: one compromised co-signer forges nothing, one that is down stops
 nothing; a key counts once, any other key not at all), and refuses older ones than it has seen and
-two different ones with the same count (a fork).
+two different ones with the same count (a fork). A leaf of a kind a device's version does not know
+is skipped (0.72): a later version's, holding nothing that version applies.
 
 A person's SSH key signs a change of rights as OpenSSH's `ssh-keygen -Y sign` does
 (PROTOCOL.sshsig, SHA-512, the namespace `ento-change`; package `internal/sshsig`), through
@@ -566,6 +567,31 @@ control nodes can still leave a peer or a right out, which only takes away. A ga
 WireGuard peers and DNS names are still the map's. Control nodes ask the co-signers again every
 10 s while a majority has not signed the rights, so a co-signer that was down is caught up without
 waiting for the next change.
+
+**Fresh (0.72; constitution 8.6).** The control nodes deliver signed rights, and could keep newer
+ones back: a revoked laptop stays in maps that still verify. So every 5 minutes (`cosign.FreshEvery`)
+they bring each co-signer the rights a majority signed (`PathFresh`), and a co-signer whose last
+signed rights those are signs, with the time, that they are still the newest (`signed.Fresh`,
+labelled `ento signed rights fresh v1`); maps carry those signatures (`SignedRights.Fresh`). A
+device takes from them until when a majority vouched (`signed.FreshSince`: each key's newest
+signature, the majority's oldest). The co-signers are nodes of the network: a `cosigner` leaf each
+(`api.CosignerNode`: signing key, WireGuard key, address in the network's first /24 from `.241`,
+public endpoint), which a device takes only from signed rights it verified and only for keys it
+keeps; it keeps a WireGuard peer for each (direct, never relayed, no keepalive), and its inbound
+filter lets in only answers. A co-signer runs WireGuard in its process on its own network stack
+(`cosign.Node`), its peers the devices of the newest rights a majority signed (with the agent,
+approved, not suspended), and answers only `PathCosignRights` on port 80 of its address: the
+device, known by the address its tunnel came from, names the peers of its map and gets its part of
+those rights (`rights.Part`: as the control nodes pick it, and of the peers it names only those
+the rights still put in its map), with that co-signer's freshness. A device whose majority's
+freshness is older than its network's interval (`NetworkLeaf.FreshMinutes`, 30 by default) asks
+every co-signer at most every 5 minutes: rights it holds that a majority still vouches for are
+fresh again; newer rights that a majority answered with (their leaves taken together, as one
+co-signer can leave a leaf out but not put one in) are applied at once where the device enforces,
+on the last map's plumbing (`rights.Enforce` leaves out a peer they no longer put in it), and the
+control nodes' older maps are then refused as older. Stale rights stay in use, with a warning in the
+log and at each check-in (first in `RightsCheck`). A co-signer keeps the rights a majority signed,
+with their leaves (`cosign-majority.json`), from freshness rounds and catching up.
 
 ## Policies
 

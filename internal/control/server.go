@@ -68,6 +68,11 @@ type Config struct {
 	// EnforceSigned (0.71): the network's signed rights say its devices take their rights from them
 	// alone (api.NetworkLeaf.Enforce); a device that saw it keeps to it.
 	EnforceSigned bool
+	// CosignerNodes are the co-signers as nodes of the network (0.72, constitution 8.6), in the
+	// signed rights: each one's key (one of CosignerKeys), WireGuard key, address and endpoint.
+	// FreshMinutes is the network's interval of freshness (api.NetworkLeaf; 0: the default).
+	CosignerNodes []api.CosignerNode
+	FreshMinutes  int
 
 	// CloneResponse is what a check-in that suspects a copied identity does (checkin.go): CloneAuto
 	// (default: suspend devices bound to a person by single sign-on, report others), CloneSuspend,
@@ -241,6 +246,9 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 		}
 	}
 	cfg.NoGateways = deviceGroups(cfg.NoGateways)
+	if cfg.FreshMinutes != 0 && time.Duration(cfg.FreshMinutes)*time.Minute < 2*freshEvery() {
+		return nil, fmt.Errorf("an interval of freshness of %d minutes: at least twice the co-signers' round of it (%s)", cfg.FreshMinutes, freshEvery())
+	}
 	if len(cfg.Cosigners) != len(cfg.CosignerKeys) {
 		return nil, fmt.Errorf("%d co-signers, %d co-signer keys: one key for each", len(cfg.Cosigners), len(cfg.CosignerKeys))
 	}
@@ -387,6 +395,9 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 		}
 	}()
 	go s.loop(ctx)
+	if len(cfg.Cosigners) > 0 {
+		go s.freshLoop(ctx)
+	}
 	if cfg.UpdatesDir != "" {
 		if s.cfg.Releases == "" {
 			s.cfg.Releases = update.DefaultReleases

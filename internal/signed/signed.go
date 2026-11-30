@@ -20,7 +20,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"time"
 )
 
 // Kinds of leaves.
@@ -32,12 +34,13 @@ const (
 	KindRoute   = "route"
 	KindPerson  = "person"
 	KindInvite  = "invitation"
-	KindSetup   = "setup"   // an op only (api.SetupOp): no leaf
-	KindRoles   = "roles"   // the network's role groups (api.RolesLeaf): one leaf
-	KindName    = "name"    // a DNS record (api.NameLeaf)
-	KindZone    = "zone"    // a zone forwarded to name servers (api.ZoneLeaf)
-	KindPlain   = "plain"   // an op only (api.PlainOp): a plain WireGuard peer added
-	KindNetwork = "network" // the network's settings (api.NetworkLeaf): one leaf
+	KindSetup   = "setup"    // an op only (api.SetupOp): no leaf
+	KindRoles   = "roles"    // the network's role groups (api.RolesLeaf): one leaf
+	KindName    = "name"     // a DNS record (api.NameLeaf)
+	KindZone    = "zone"     // a zone forwarded to name servers (api.ZoneLeaf)
+	KindPlain   = "plain"    // an op only (api.PlainOp): a plain WireGuard peer added
+	KindNetwork = "network"  // the network's settings (api.NetworkLeaf): one leaf
+	KindNode    = "cosigner" // a co-signer as a node of the network (api.CosignerNode, 8.6)
 )
 
 // SaltSize is the size of a leaf's salt.
@@ -273,4 +276,60 @@ func Verify(s Signed, network string, keys []string, last *Statement) error {
 		}
 	}
 	return nil
+}
+
+// Freshness (0.72; constitution 8.6): every few minutes each co-signer signs, with the time, that the
+// rights of a statement are still the newest it signed. A device that holds those rights knows
+// from a majority of such signatures, delivered by the control nodes, that nothing newer was
+// signed before the oldest of them: the control nodes cannot keep newer rights from it for longer
+// than its network's interval without the device seeing it.
+
+// freshLabel is put before every freshness signed.
+const freshLabel = "ento signed rights fresh v1\x00"
+
+// Fresh is a co-signer's signature that the rights of a statement were the newest it signed at
+// Time (Unix seconds).
+type Fresh struct {
+	Key  string `json:"key"`
+	Time int64  `json:"time"`
+	Sig  []byte `json:"sig"`
+}
+
+func freshMessage(s Statement, t int64) []byte {
+	b, _ := json.Marshal(struct {
+		Statement
+		Time int64 `json:"time"`
+	}{s, t})
+	return append([]byte(freshLabel), b...)
+}
+
+// SignFresh signs that s is the newest statement signed with key, at t.
+func SignFresh(s Statement, t time.Time, key ed25519.PrivateKey) Fresh {
+	pub := key.Public().(ed25519.PublicKey)
+	sec := t.Unix()
+	return Fresh{Key: base64.StdEncoding.EncodeToString(pub), Time: sec, Sig: ed25519.Sign(key, freshMessage(s, sec))}
+}
+
+// FreshSince is until when a majority of keys said s was the newest they signed: the time of the
+// majority's oldest signature among each key's newest valid one (zero: no majority). A signature
+// by any other key, or one that does not verify, counts for nothing.
+func FreshSince(s Statement, sigs []Fresh, keys []string) time.Time {
+	newest := map[string]int64{}
+	for _, f := range sigs {
+		if !slices.Contains(keys, f.Key) || f.Time <= newest[f.Key] {
+			continue
+		}
+		pub, err := base64.StdEncoding.DecodeString(f.Key)
+		if err == nil && len(pub) == ed25519.PublicKeySize && ed25519.Verify(ed25519.PublicKey(pub), freshMessage(s, f.Time), f.Sig) {
+			newest[f.Key] = f.Time
+		}
+	}
+	need := Majority(len(keys))
+	if len(keys) == 0 || len(newest) < need {
+		return time.Time{}
+	}
+	times := slices.Collect(maps.Values(newest))
+	slices.Sort(times)
+	slices.Reverse(times)
+	return time.Unix(times[need-1], 0)
 }

@@ -147,6 +147,10 @@ type Server struct {
 	used   map[string]time.Time   // the nonces of the signed changes it took, and when
 	// proven is when a passkey last proved a sign-in of a person on a device ("device person").
 	proven map[string]time.Time
+	// majority is the newest rights a majority signed, with their leaves (fresh.go, 0.72).
+	majority *majority
+	// onMajority is told the leaves of each newer rights a majority signed (the node's peers).
+	onMajority func([]signed.Leaf)
 }
 
 // Open opens the co-signer of network whose state is in dir, making its key on first start.
@@ -202,6 +206,13 @@ func Open(dir, network string, logf func(string, ...any)) (*Server, error) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
+	if b, err := os.ReadFile(filepath.Join(dir, majorityFile)); err == nil {
+		if err := json.Unmarshal(b, &s.majority); err != nil {
+			return nil, fmt.Errorf("%s: %w", filepath.Join(dir, majorityFile), err)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
 	if b, err := os.ReadFile(filepath.Join(dir, leavesFile)); err == nil {
 		var ls []signed.Leaf
 		if err := json.Unmarshal(b, &ls); err != nil {
@@ -226,7 +237,7 @@ func leafIdentity(l signed.Leaf) string {
 	}
 	_ = json.Unmarshal(l.Body, &v)
 	switch l.Kind {
-	case signed.KindDevice, signed.KindInvite:
+	case signed.KindDevice, signed.KindInvite, signed.KindNode:
 		return l.Kind + " " + v.Key
 	case signed.KindSession, signed.KindPosture:
 		return l.Kind + " " + v.Device
@@ -257,7 +268,7 @@ func needs(kind, what string) string {
 		return NeedsInvitation
 	case what == "removed" && (kind == signed.KindInvite || kind == signed.KindPosture):
 		return NeedsNothing
-	case kind == signed.KindRoles || kind == signed.KindNetwork:
+	case kind == signed.KindRoles || kind == signed.KindNetwork || kind == signed.KindNode:
 		return NeedsOwner
 	case kind == signed.KindSession && what == "removed":
 		return NeedsSessionEnd
@@ -395,6 +406,9 @@ func (s *Server) catchUp(base *Base) error {
 		was = s.last.Count
 	}
 	s.last, s.leaves = &st, byIdentity(base.Leaves)
+	if err := s.keepMajority(base.Signed, base.Leaves); err != nil {
+		return err
+	}
 	s.logf("co-signer of %s: caught up from rights %d to rights %d, which a majority signed", s.network, was, st.Count)
 	return nil
 }
@@ -493,12 +507,26 @@ func (s *Server) Sign(p Proposal) (Answer, error) {
 	return Answer{Signature: signed.Sign(st, s.key), Changes: ch}, nil
 }
 
-// Handler serves PathSign and PathKey.
+// Handler serves PathSign, PathFresh and PathKey, to the control nodes.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+PathKey, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		io.WriteString(w, s.PublicKey()+"\n")
+	})
+	mux.HandleFunc("POST "+PathFresh, func(w http.ResponseWriter, r *http.Request) {
+		var sg signed.Signed
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&sg); err != nil {
+			http.Error(w, "unreadable signed rights", http.StatusBadRequest)
+			return
+		}
+		f, err := s.Fresh(sg)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(f)
 	})
 	mux.HandleFunc("POST "+PathSign, func(w http.ResponseWriter, r *http.Request) {
 		var p Proposal

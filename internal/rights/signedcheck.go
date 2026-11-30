@@ -17,7 +17,8 @@ import (
 // each leaf belongs to the signed root. It returns the rights its leaves hold (the device itself is
 // the one at its map's address, as its key may be changing: a hardware key's daily change), the
 // network's settings among them, the statement to keep as the newest seen, and what is wrong with
-// any leaf. err: the signatures do not hold, nothing of it counts.
+// any leaf. A leaf of a kind this version does not know is skipped: a later version's, holding
+// nothing this one applies. err: the signatures do not hold, nothing of it counts.
 func SignedRights(nm api.NetMap, last *signed.Statement) (got api.MapRights, net api.NetworkLeaf, st *signed.Statement, problems []string, err error) {
 	sr := nm.Signed
 	if sr == nil {
@@ -69,8 +70,6 @@ func SignedRights(nm api.NetMap, last *signed.Statement) (got api.MapRights, net
 			}
 		case signed.KindNetwork:
 			err = json.Unmarshal(l.Body, &net)
-		default:
-			err = fmt.Errorf("unknown kind %q", l.Kind)
 		}
 		if err != nil {
 			problems = append(problems, "an unreadable leaf: "+err.Error())
@@ -156,5 +155,23 @@ func jsonAll[T any](v []T) []string {
 		b, _ := json.Marshal(x)
 		out[i] = string(b)
 	}
+	return out
+}
+
+// Nodes are the co-signers as nodes of the network (api.CosignerNode, constitution 8.6) that sr
+// names: leaves that belong to its signed root, of co-signers whose keys are among sr.Keys (the
+// keys the device keeps), sorted by key. Only signed rights the device verified should be asked.
+func Nodes(sr *api.SignedRights) []api.CosignerNode {
+	var out []api.CosignerNode
+	for i, l := range sr.Leaves {
+		if l.Kind != signed.KindNode || i >= len(sr.Proofs) || !signed.Belongs(l, sr.Proofs[i], sr.Signed.Statement.Root) {
+			continue
+		}
+		var n api.CosignerNode
+		if json.Unmarshal(l.Body, &n) == nil && slices.Contains(sr.Keys, n.Key) {
+			out = append(out, n)
+		}
+	}
+	slices.SortFunc(out, func(a, b api.CosignerNode) int { return strings.Compare(a.Key, b.Key) })
 	return out
 }

@@ -171,8 +171,8 @@ func TestEnforce(t *testing.T) {
 		Self: api.Self{PersonActive: true},
 		Peers: []api.Peer{
 			{PublicKey: "k1", Hostname: "laptop", Accept: []string{"all"}}, // the map lets it open everything
-			{PublicKey: "k2", Hostname: "printer"},                          // no signed rule puts it there
-			{PublicKey: "k3", Hostname: "stranger"},                         // not in the signed rights
+			{PublicKey: "k2", Hostname: "printer"},                         // no signed rule puts it there
+			{PublicKey: "k3", Hostname: "stranger"},                        // not in the signed rights
 		},
 	}
 	r := api.MapRights{

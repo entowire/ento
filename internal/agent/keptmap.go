@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"entowire.com/ento/internal/api"
+	"entowire.com/ento/internal/rights"
 )
 
 // The kept map (constitution 2.7, 0.64): a device that cannot hear its control nodes keeps what it
@@ -105,7 +106,16 @@ func (a *runner) restoreMap() {
 		k.Map.RecordDomain = a.st.RecordDomain
 	}
 	a.held, a.keptFrom = held, k.At
+	a.raw = k.Map
 	a.mu.Unlock()
+	// Its signed rights name the co-signers, whom the device keeps tunnels with and asks while no
+	// control node answers (fresh.go, constitution 8.6).
+	if k.Map.Signed != nil {
+		a.cosignerKeys(&k.Map)
+		if _, net, _, _, err := rights.SignedRights(k.Map, nil); err == nil {
+			a.noteSigned(k.Map.Signed, net)
+		}
+	}
 	if err := a.apply(k.Map); err != nil {
 		a.cfg.Logf("network map kept from %s: %v", k.At.Format(time.RFC3339), err)
 		a.mu.Lock()

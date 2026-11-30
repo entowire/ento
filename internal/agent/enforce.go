@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -31,7 +32,7 @@ func (a *runner) enforceSigned(nm api.NetMap) (api.NetMap, bool) {
 	a.mu.Unlock()
 	if nm.Signed == nil {
 		if enforcing {
-			a.cfg.Logf("network map v%d: no signed rights, and this device takes its rights from them alone: not applied", nm.Version)
+			a.refuse(fmt.Sprintf("network map v%d: no signed rights, and this device takes its rights from them alone: not applied", nm.Version))
 			return nm, false
 		}
 		return nm, true
@@ -43,11 +44,12 @@ func (a *runner) enforceSigned(nm api.NetMap) (api.NetMap, bool) {
 	}
 	if err != nil {
 		if enforcing {
-			a.cfg.Logf("network map v%d: its signed rights do not hold (%v): not applied", nm.Version, err)
+			a.refuse(fmt.Sprintf("network map v%d: its signed rights do not hold (%v): not applied", nm.Version, err))
 			return nm, false
 		}
 		return nm, true
 	}
+	a.noteSigned(nm.Signed, net)
 	switch {
 	case net.Enforce && !enforcing:
 		if err := writeAtomic(path, []byte("1\n")); err != nil {
@@ -63,10 +65,22 @@ func (a *runner) enforceSigned(nm api.NetMap) (api.NetMap, bool) {
 		enforcing = false
 	}
 	a.mu.Lock()
-	a.enforcing = enforcing
+	a.enforcing, a.refused = enforcing, ""
 	a.mu.Unlock()
 	if !enforcing {
 		return nm, true
 	}
 	return rights.Enforce(nm, got), true
+}
+
+// refuse logs why a map is not applied, once while the same reason holds (a control node's map comes
+// every 25 s or so).
+func (a *runner) refuse(why string) {
+	a.mu.Lock()
+	same := a.refused == why
+	a.refused = why
+	a.mu.Unlock()
+	if !same {
+		a.cfg.Logf("%s", why)
+	}
 }

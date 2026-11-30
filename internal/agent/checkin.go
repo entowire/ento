@@ -117,6 +117,9 @@ func (a *runner) checkIns(ctx context.Context) {
 		req.FilterFailed = a.filterErr
 		req.HereGuard = a.hereGuard
 		req.RightsCheck = a.rightsCheck
+		if a.stale != "" { // first, before the check-in cuts it short
+			req.RightsCheck = strings.TrimSuffix(a.stale+"; "+req.RightsCheck, "; ")
+		}
 		a.mu.Unlock()
 		if len(req.RightsCheck) > 200 {
 			req.RightsCheck = req.RightsCheck[:200]

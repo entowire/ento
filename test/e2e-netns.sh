@@ -105,14 +105,23 @@ psql_reset() {
 psql_reset
 
 step "co-signers (0.67, in shadow): three keys, two running; the control node has them sign the rights"
-cs_urls="" cs_keys=""
+# The control nodes have the co-signers sign freshness every 10 s (0.72), devices' interval is a minute.
+export ENTO_FRESH_EVERY=10s
+# Each a node of the network too (0.72): at 100.64.0.24i, its tunnels on 10.200.0.1:5300i.
+cs_urls="" cs_keys="" cs_nodes=""
 for i in 1 2 3; do
   k="$("$bin" cosign key --network e2e.test --state-dir "$work/cs-$i")"
+  wg="$("$bin" cosign key --wireguard --network e2e.test --state-dir "$work/cs-$i")"
   cs_keys="${cs_keys:+$cs_keys,}$k" cs_urls="${cs_urls:+$cs_urls,}http://127.0.0.1:$((5800 + i))"
-  [[ "$i" == 3 ]] && continue # down for the whole test: two of three sign
-  "$bin" cosign run --network e2e.test --listen "127.0.0.1:$((5800 + i))" --state-dir "$work/cs-$i" > "$work/cs-$i.log" 2>&1 &
+  cs_nodes="${cs_nodes:+$cs_nodes,}$wg@100.64.0.$((240 + i))@10.200.0.1:$((53000 + i))"
 done
-cosign=(--cosigners "$cs_urls" --cosigner-keys "$cs_keys" --enforce-signed)
+cosign_run() { # cosign_run <i>: co-signer i, with its peers, as a node of the network
+  "$bin" cosign run --network e2e.test --listen "127.0.0.1:$((5800 + $1))" --state-dir "$work/cs-$1" --peers "$cs_keys" \
+    --address "100.64.0.$((240 + $1))" --wireguard-port "$((53000 + $1))" >> "$work/cs-$1.log" 2>&1 &
+}
+cosign_run 1
+cosign_run 2 # the third is down for the whole test: two of three sign
+cosign=(--cosigners "$cs_urls" --cosigner-keys "$cs_keys" --cosigner-nodes "$cs_nodes" --fresh-minutes 1 --enforce-signed)
 
 step "control node"
 "$bin" genkey > "$work/control.key"
@@ -735,7 +744,7 @@ agent a admin disallow "$pol_back"
 for _ in $(seq 1 30); do grep -q "no signed rights, and this device takes its rights from them alone: not applied" "$work/agent-a.log" && break; sleep 1; done
 grep -q "no signed rights, and this device takes its rights from them alone: not applied" "$work/agent-a.log" || fail "A applied a map without signed rights"
 opens b "$addr_a" 9090 || fail "A applied the unsigned change: B no longer opens A:9090"
-"$bin" cosign run --network e2e.test --listen 127.0.0.1:5801 --state-dir "$work/cs-1" --peers "$cs_keys" >> "$work/cs-1.log" 2>&1 &
+cosign_run 1
 for _ in $(seq 1 40); do opens b "$addr_a" 9090 || break; sleep 1; done
 opens b "$addr_a" 9090 && fail "A did not apply the signed rights once two co-signers signed again"
 agent a admin allow servers admins >/dev/null
@@ -787,13 +796,43 @@ for _ in $(seq 1 50); do [[ "$(grep -c "control node ctl-1 up" "$work/control.lo
 # B knows the record's domain from its last network map; it starts with the old endpoint only.
 sudo python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); sys.exit(0 if s.get("record_domain") == "e2e.test" else 1)' "$work/state-b/state.json" ||
   fail "B did not keep the record domain"
-sudo ENTO_MOVED_AFTER=10s ip netns exec ento-b "$bin" agent run --state-dir "$work/state-b" "${userspace_b[@]}" >> "$work/agent-b.log" 2>&1 &
+sudo ENTO_MOVED_AFTER=10s ENTO_FRESH_CHECK=5s ip netns exec ento-b "$bin" agent run --state-dir "$work/state-b" "${userspace_b[@]}" >> "$work/agent-b.log" 2>&1 &
 for _ in $(seq 1 120); do grep -q 'control nodes moved, says the network record _ento.e2e.test: "ctl-1" from 10.200.0.1:51821 to 10.200.0.9:51821' "$work/agent-b.log" && break; sleep 1; done
 grep -q 'control nodes moved' "$work/agent-b.log" || { tail -20 "$work/agent-b.log"; fail "B did not look up where the control node went"; }
 for _ in $(seq 1 30); do sudo ip netns exec ento-b curl -sf -o /dev/null --max-time 3 "http://$ctl_addr/v1/netmap" && break; sleep 1; done
 sudo ip netns exec ento-b curl -sf -o /dev/null --max-time 3 "http://$ctl_addr/v1/netmap" || { sudo ip netns exec ento-b wg show; fail "B does not reach the control node at its new endpoint"; }
 sudo python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); sys.exit(0 if s["controls"][0]["endpoint"] == "10.200.0.9:51821" else 1)' "$work/state-b/state.json" ||
   fail "B's state does not keep the new endpoint"
+
+step "freshness (0.72): B, cut off from the control node, finds its rights stale within its network's minute, asks the co-signers through its own tunnels with them, and takes a removal from them"
+pol="$(policy_id admins servers)"
+for _ in $(seq 1 30); do opens a "$addr_b" 8080 && break; sleep 1; done
+opens a "$addr_b" 8080 || fail "A cannot open B:8080 before"
+if grep -q "freshness not signed by a majority" "$work/control.log"; then fail "the co-signers did not sign freshness"; fi
+if [[ -z "${E2E_USERSPACE:-}" ]]; then
+  for _ in $(seq 1 30); do sudo ip netns exec ento-b wg show | grep -q "100.64.0.241/32" && break; sleep 1; done
+  sudo ip netns exec ento-b wg show | grep -q "100.64.0.241/32" || { sudo ip netns exec ento-b wg show; fail "B has no tunnel with the first co-signer"; }
+fi
+# B is no longer as if behind NAT: since the control node moved, this host answers it from
+# 10.200.0.9 also for the co-signers, which it reached at 10.200.0.1.
+sudo ip netns exec ento-b iptables -D INPUT -p udp -s 10.200.0.0/24 -m conntrack --ctstate NEW -j DROP
+sudo ip netns exec ento-b iptables -I OUTPUT -p udp -d 10.200.0.9 --dport 51821 -j DROP
+sudo ip netns exec ento-b iptables -I INPUT -p udp -s 10.200.0.9 --sport 51821 -j DROP
+# Its long poll under way gets no answer either: the change comes once B knows it is cut off.
+cut_from="$(sudo grep -c "" "$work/agent-b.log")"
+for _ in $(seq 1 60); do sudo tail -n "+$cut_from" "$work/agent-b.log" | grep -q 'network map from "ctl-1".*timeout\|Timeout' && break; sleep 1; done
+agent a admin disallow "$pol" >/dev/null
+for _ in $(seq 1 120); do grep -q "from the co-signers themselves, newer than the control nodes gave" "$work/agent-b.log" && break; sleep 1; done
+grep -q "from the co-signers themselves, newer than the control nodes gave" "$work/agent-b.log" ||
+  { grep -iE "stale|co-signer|freshness" "$work/agent-b.log" | tail; grep "asked for its rights" "$work"/cs-*.log | tail -3; fail "B did not take the newer rights from the co-signers"; }
+grep -q "asked for its rights" "$work/cs-1.log" "$work/cs-2.log" || fail "no co-signer says B asked it"
+for _ in $(seq 1 10); do opens a "$addr_b" 8080 || break; sleep 1; done
+opens a "$addr_b" 8080 && fail "B still lets A open B:8080 after the co-signers' rights removed it"
+sudo ip netns exec ento-b iptables -D OUTPUT -p udp -d 10.200.0.9 --dport 51821 -j DROP
+sudo ip netns exec ento-b iptables -D INPUT -p udp -s 10.200.0.9 --sport 51821 -j DROP
+agent a admin allow admins servers --ports tcp/8080 >/dev/null
+for _ in $(seq 1 30); do opens a "$addr_b" 8080 && break; sleep 1; done
+opens a "$addr_b" 8080 || fail "A cannot open B:8080 once allowed again and B hears the control node"
 
 # The devices decided their peers' rights themselves from every map (rights.Check, 0.65) and agreed.
 if grep -h "rights decided here differ" "$work"/agent-*.log; then fail "an agent decided its peers' rights otherwise"; fi

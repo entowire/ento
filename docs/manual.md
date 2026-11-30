@@ -407,6 +407,34 @@ agent checks: where it differs, its log and the control node's say so as above
 (`signed rights N: ...`); `signed rights N: signed by a majority of the co-signers` when a new one
 checks.
 
+Co-signers are nodes of the network too (0.72; constitution 8.6). Each gets an address in the
+network's first /24, from `.241` on (control nodes take theirs from `.1`), and a public UDP port
+for its tunnels with the network's devices; it makes a WireGuard key of its own on first start,
+which `ento cosign key --wireguard --network example.com` prints:
+
+    ento cosign run --network example.com --listen 10.0.0.5:5801 --state-dir /var/lib/ento/cosign \
+        --peers KEY1,KEY2,KEY3 --address 100.64.0.241 --wireguard-port 53001
+
+The control nodes put them in the signed rights, each as WIREGUARD-KEY@ADDRESS@ENDPOINT in the
+order of `--cosigner-keys`, and the interval after which a device asks them itself:
+
+    ento control run ... --cosigner-nodes WG1@100.64.0.241@203.0.113.5:53001,WG2@...,WG3@... \
+        --fresh-minutes 30
+
+Every 5 minutes the control nodes have each co-signer sign that the rights it signed last are still
+the newest (`--peers` lets a co-signer tell that a majority signed them), and every map carries
+that freshness. A device keeps a tunnel to each co-signer the signed rights name, whatever else the
+map says: it sends nothing through it and lets nothing in from it but answers. When a majority's
+freshness of the rights it holds is older than the network's interval (`--fresh-minutes`, 30
+unless set, and at least twice the 5 minutes), the device asks the co-signers themselves, at most
+every 5 minutes: rights they still call the newest count as fresh again; newer ones that a majority
+of them answered with are taken at once where the network enforces its signed rights (what they
+remove is gone; what they add comes with the control nodes' next map, which carries the plumbing).
+Stale rights stay in use; the device logs `WARNING: signed rights N: not said to be the newest by a
+majority of the co-signers within ...` and says so at its check-ins, so the control nodes log it
+as a rights check (`rights decided on peer ...`). The co-signers log each device that asks (`...
+asked for its rights: rights N`).
+
 ## Enroll the first administrator
 
 The first token is created directly in the database:

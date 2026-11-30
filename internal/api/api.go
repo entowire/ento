@@ -404,6 +404,9 @@ type SignedRights struct {
 	Keys   []string        `json:"keys"`
 	Leaves []signed.Leaf   `json:"leaves"`
 	Proofs [][]signed.Step `json:"proofs"`
+	// Fresh: the co-signers' signatures that these are still the newest rights they signed (0.72,
+	// constitution 8.6).
+	Fresh []signed.Fresh `json:"fresh,omitempty"`
 }
 
 // The leaves of signed rights (package signed), each changed by one authority (0.68): a device
@@ -455,8 +458,40 @@ type RolesLeaf struct {
 // NetworkLeaf is the network's settings that devices take from its signed rights (0.71): Enforce,
 // that they take their rights from them alone (constitution 8.3). A device that saw it on keeps
 // to it until signed rights say otherwise; changing it is the network owner's.
+//
+// FreshMinutes (0.72; constitution 8.6) is how old a majority's freshness of the rights a device
+// holds may be before it asks the co-signers themselves (0: DefaultFreshMinutes).
 type NetworkLeaf struct {
-	Enforce bool `json:"enforce,omitempty"`
+	Enforce      bool `json:"enforce,omitempty"`
+	FreshMinutes int  `json:"fresh_minutes,omitempty"`
+}
+
+// DefaultFreshMinutes is NetworkLeaf.FreshMinutes unless the owner sets it.
+const DefaultFreshMinutes = 30
+
+// CosignerNode is a co-signer as a node of its network (0.72; constitution 8.6), a leaf of the
+// signed rights: its signing key (Key, Ed25519, base64, as devices keep it), its WireGuard key, its
+// address in the network and its public endpoint. Every device keeps a tunnel to each, through
+// which it reaches only PathCosignRights on CosignPort, and they reach nothing.
+type CosignerNode struct {
+	Key       string `json:"key"`
+	WireGuard string `json:"wireguard"`
+	Address   string `json:"address"`
+	Endpoint  string `json:"endpoint"`
+}
+
+// CosignPort is the port a co-signer answers devices on, at its address in the network.
+const CosignPort = 80
+
+// PathCosignRights is where a device asks a co-signer for its part of the newest signed rights
+// (POST CosignRightsRequest, answered with SignedRights, its freshness signed by that co-signer
+// alone). The co-signer knows the device by the address its tunnel came from.
+const PathCosignRights = "/v1/cosign/rights"
+
+// CosignRightsRequest names the peers whose rights the device asks for: those of its map. It gets
+// those the newest rights still put in its map, and its own.
+type CosignRightsRequest struct {
+	Peers []string `json:"peers"`
 }
 
 // NameLeaf is a name the network's devices resolve to an address (0.70; ento admin dns add): a
