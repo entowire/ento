@@ -1450,6 +1450,11 @@ func agentCmd(ctx context.Context, args []string) error {
 				names[k] = "control " + c.Name
 			}
 		}
+		for i, c := range agent.KeptCosigners(cfg.StateDir) {
+			if k, err := wgtypes.ParseKey(c.WireGuard); err == nil && names[k] == "" {
+				names[k] = fmt.Sprintf("co-signer %d", i+1)
+			}
+		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(w, "\nPEER\tROLE\tENDPOINT\tLAST HANDSHAKE\tRX\tTX")
 		for k, s := range status {

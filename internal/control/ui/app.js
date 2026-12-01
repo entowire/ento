@@ -506,7 +506,7 @@ function renderOverview() {
 
   const s = info.self;
   const facts = [["Overlay", info.network], ["Single sign-on", info.sso ? "on" : "off"], ["People", info.people ? "managed here" : "in the identity provider"], ["Answering", `${info.node} · ento ${info.version || "?"}`],
-    ["Control nodes", String(info.controls.length)], ["This device", `${s.hostname} · ${s.address}`]];
+    ["Control nodes", String(info.controls.length)], ...(cosigners().length ? [["Co-signers", `${cosigners().filter(cosignerSigning).length} of ${cosigners().length} signing`]] : []), ["This device", `${s.hostname} · ${s.address}`]];
   put($("facts"), ...facts.flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)]));
 
   const own = tokens.filter((t) => !t.authority);
@@ -805,13 +805,23 @@ function filterChips(box, filters, items, current, pick) {
 // --- devices --------------------------------------------------------------------------------------
 const deviceFilters = [["all", "All", () => true], ["online", "Online", online], ["pending", "Isolated", (p) => !p.suspended && (isIsolated(p) || !p.approved)],
   ["posture", "Failing a check", failsPosture], ["suspended", "Suspended", (p) => p.suspended], ["admin", "Admins", hasRole],
-  ["controls", "Control nodes", () => false, () => controlNodes().length]];
+  ["controls", "Control nodes", () => false, () => controlNodes().length],
+  ["cosigners", "Co-signers", () => false, () => cosigners().length]];
 
 // The network's control nodes are part of it too: shown among its devices, as what they are. They
 // are not devices (no groups, rules or approval apply to them), so nothing here changes them.
 const controlNodes = () => (info && info.controls) || [];
 const controlKey = (c) => "control:" + c.name;
 const controlOnline = (c) => c.last_seen && Date.now() - Date.parse(c.last_seen) < 180000;
+
+// The network's co-signers (0.72.1): they sign its rights, and each is a node of the network too
+// (constitution 8.6), with an address devices ask it at when the control nodes' word is late. Named
+// by the order of their addresses; signing while the answering control node had freshness signed by
+// it lately (every 5 minutes).
+const cosigners = () => (info && info.cosigners) || [];
+const cosignerName = (c) => "Co-signer " + (cosigners().indexOf(c) + 1);
+const cosignerKey = (c) => "cosigner:" + c.key;
+const cosignerSigning = (c) => c.fresh && Date.now() - Date.parse(c.fresh) < 15 * 60000;
 
 function openDevice(id) {
   ui.device = id;
@@ -855,12 +865,15 @@ function versionOf(p) {
 
 function renderDevices() {
   const pending = pendingOf().length;
-  $("dev-sub").textContent = `${plural(peers.length, "device")} · ${peers.filter(online).length} online · ${plural(controlNodes().length, "control node")}` + (pending ? ` · ${pending} waiting for you` : "");
+  $("dev-sub").textContent = `${plural(peers.length, "device")} · ${peers.filter(online).length} online · ${plural(controlNodes().length, "control node")}`
+    + (cosigners().length ? ` · ${plural(cosigners().length, "co-signer")}` : "") + (pending ? ` · ${pending} waiting for you` : "");
   filterChips($("device-filter"), deviceFilters, peers, ui.deviceFilter, (v) => { ui.deviceFilter = v; renderDevices(); });
   const q = $("device-search").value.trim().toLowerCase();
   const test = deviceFilters.find((f) => f[0] === ui.deviceFilter)[2];
   const controls = ["all", "controls"].includes(ui.deviceFilter)
     ? controlNodes().filter((c) => !q || [c.name, c.address, c.endpoint, "control node"].some((x) => (x || "").toLowerCase().includes(q))) : [];
+  const signers = ["all", "cosigners"].includes(ui.deviceFilter)
+    ? cosigners().filter((c) => !q || [cosignerName(c), c.address, c.endpoint, c.key, c.wireguard, "co-signer"].some((x) => (x || "").toLowerCase().includes(q))) : [];
   const shown = peers.filter((p) => test(p) && (!q || [p.hostname, p.reported_hostname, p.user, p.address, p.os, p.endpoint, p.authority, p.posture && p.posture.agent, ...(p.groups || [])]
     .some((x) => (x || "").toLowerCase().includes(q))));
   const body = $("device-table").tBodies[0];
@@ -876,7 +889,19 @@ function renderDevices() {
       el("td", {}, el("span", { class: "dim" }, "–")),
       el("td", { class: "right" }));
   });
-  put(body, ...controlRows, ...(shown.length || controlRows.length ? shown.map((p) => {
+  const cosignerRows = signers.map((c) => {
+    const pick = () => { ui.device = cosignerKey(c); renderDevices(); };
+    return el("tr", { class: "pick" + (ui.device === cosignerKey(c) ? " sel" : ""), tabindex: "0", onclick: pick, onkeydown: (e) => { if (e.key === "Enter") pick(); } },
+      el("td", {}, el("div", { class: "cell" }, el("span", { class: "ico sm" }, icon("access")), el("div", {}, el("b", {}, cosignerName(c)),
+        el("small", { class: "seen", title: c.fresh ? when(c.fresh) : "" }, el("span", { class: "dot" + (cosignerSigning(c) ? " on" : "") }), cosignerSigning(c) ? "signing" : c.fresh ? "signed " + ago(c.fresh) : "not heard from")))),
+      el("td", {}, el("span", { class: "dim" }, "–")),
+      el("td", { class: "mono" }, c.address || el("span", { class: "dim" }, "–")),
+      el("td", {}, el("span", { class: "dim" }, "–")),
+      el("td", {}, el("div", { class: "tags" }, el("span", { class: "badge info" }, "Co-signer"))),
+      el("td", {}, el("span", { class: "dim" }, "–")),
+      el("td", { class: "right" }));
+  });
+  put(body, ...controlRows, ...cosignerRows, ...(shown.length || controlRows.length || cosignerRows.length ? shown.map((p) => {
     const machineApproved = p.authority || !p.user ? p.approved : p.machine_approved;
     const pick = () => { ui.device = p.id; renderDevices(); };
     return el("tr", { class: "pick" + (ui.device === p.id ? " sel" : "") + (!p.approved && !p.suspended ? " wait" : ""), tabindex: "0", onclick: pick,
@@ -897,11 +922,27 @@ function renderDevices() {
 function renderDeviceSide() {
   const p = peers.find((x) => x.id === ui.device);
   const c = controlNodes().find((x) => controlKey(x) === ui.device);
-  $("device-side").hidden = !p && !c;
-  $("device-split").classList.toggle("solo", !p && !c);
-  $("device-detail").hidden = !p && !c;
+  const g = cosigners().find((x) => cosignerKey(x) === ui.device);
+  $("device-side").hidden = !p && !c && !g;
+  $("device-split").classList.toggle("solo", !p && !c && !g);
+  $("device-detail").hidden = !p && !c && !g;
   if (p) renderDeviceDetail(p);
   else if (c) renderControlDetail(c);
+  else if (g) renderCosignerDetail(g);
+}
+
+function renderCosignerDetail(c) {
+  const facts = [["Overlay address", c.address || "–"], ["Endpoint", c.endpoint || "–"], ["Signing key", c.key], ["WireGuard key", c.wireguard || "–"],
+    ["Freshness", c.fresh ? `rights ${c.rights}, signed ${ago(c.fresh)} (for ${info.node})` : `not signed for ${info.node} since it started`]];
+  const mono = ["Overlay address", "Endpoint", "Signing key", "WireGuard key"];
+  put($("device-detail"),
+    el("div", { class: "dhead" }, el("span", { class: "ico" }, icon("access")), el("div", {}, el("b", {}, cosignerName(c)), el("small", {}, "co-signer")),
+      button(icon("close", 16), () => { ui.device = null; renderDevices(); }, "icon-btn", { "aria-label": "Close" })),
+    el("div", { class: "tags" }, el("span", { class: "badge info" }, "Co-signer")),
+    el("p", { class: "hint" }, "One of the network's co-signers: devices take the rights a majority of them signed, and nothing else. "
+      + "Every few minutes they sign that those are still the newest; a device that has not heard so for too long asks them itself, "
+      + "at their own addresses in the network, through tunnels that carry nothing else. They reach no device and serve nothing but that answer."),
+    el("div", { class: "sect" }, el("h3", {}, "About"), el("dl", { class: "facts" }, facts.flatMap(([k, v]) => [el("dt", {}, k), el("dd", { class: mono.includes(k) ? "mono" : null }, v)]))));
 }
 
 function renderControlDetail(c) {

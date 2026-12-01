@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"slices"
@@ -53,6 +54,14 @@ type signedState struct {
 	fresh    []signed.Fresh
 	freshFor signed.Statement
 	freshAt  time.Time
+	// freshBy is when each co-signer (by key) last signed freshness, and of which rights.
+	freshBy map[string]freshOf
+}
+
+// freshOf is when a co-signer last signed freshness, and of which rights.
+type freshOf struct {
+	at     time.Time
+	rights uint64
 }
 
 // leafIDs: a device by key, a rule by its form, a route by name.
@@ -582,6 +591,16 @@ func (s *Server) freshLoop(ctx context.Context) {
 		fctx, cancel := context.WithTimeout(ctx, cosign.Timeout)
 		fresh, errs := cosign.CollectFresh(fctx, &http.Client{}, s.cfg.Cosigners, *sg)
 		cancel()
+		st.mu.Lock()
+		for _, f := range fresh {
+			if slices.Contains(s.cfg.CosignerKeys, f.Key) && !signed.FreshSince(sg.Statement, []signed.Fresh{f}, []string{f.Key}).IsZero() {
+				if st.freshBy == nil {
+					st.freshBy = map[string]freshOf{}
+				}
+				st.freshBy[f.Key] = freshOf{time.Unix(f.Time, 0), sg.Statement.Count}
+			}
+		}
+		st.mu.Unlock()
 		n := ""
 		if since := signed.FreshSince(sg.Statement, fresh, s.cfg.CosignerKeys); since.IsZero() {
 			n = fmt.Sprintf("rights %d: freshness not signed by a majority", sg.Statement.Count)
@@ -604,4 +623,39 @@ func (s *Server) freshLoop(ctx context.Context) {
 			note = n
 		}
 	}
+}
+
+// cosignerInfo is the network's co-signers as administrators see them (0.72.1): by address (those
+// that are not nodes after), with when each last signed freshness for this control node.
+func (s *Server) cosignerInfo() []api.CosignerInfo {
+	nodes := map[string]api.CosignerNode{}
+	for _, n := range s.cfg.CosignerNodes {
+		nodes[n.Key] = n
+	}
+	st := &s.signedSt
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	var out []api.CosignerInfo
+	for _, k := range s.cfg.CosignerKeys {
+		n := nodes[k]
+		c := api.CosignerInfo{Key: k, WireGuard: n.WireGuard, Address: n.Address, Endpoint: n.Endpoint}
+		if f, ok := st.freshBy[k]; ok {
+			c.Fresh, c.Rights = f.at.UTC().Format(time.RFC3339), f.rights
+		}
+		out = append(out, c)
+	}
+	slices.SortStableFunc(out, func(a, b api.CosignerInfo) int {
+		switch {
+		case a.Address == b.Address:
+			return 0
+		case a.Address == "":
+			return 1
+		case b.Address == "":
+			return -1
+		}
+		x, _ := netip.ParseAddr(a.Address)
+		y, _ := netip.ParseAddr(b.Address)
+		return x.Compare(y)
+	})
+	return out
 }

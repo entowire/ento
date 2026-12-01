@@ -878,14 +878,28 @@ type ControlInfo struct {
 	LastSeen string `json:"last_seen"`
 }
 
+// CosignerInfo describes a co-signer for administrators (0.72.1): its keys, and, as a node of the
+// network (constitution 8.6), its address and endpoint; Fresh is when it last signed the freshness
+// of the rights a majority signed, for the control node answering ("" when not since it started).
+type CosignerInfo struct {
+	Key       string `json:"key"`
+	WireGuard string `json:"wireguard,omitempty"`
+	Address   string `json:"address,omitempty"`
+	Endpoint  string `json:"endpoint,omitempty"`
+	Fresh     string `json:"fresh,omitempty"`
+	Rights    uint64 `json:"rights,omitempty"` // the rights it last signed freshness of
+}
+
 // AdminInfo is the overview of the network for administrators.
 type AdminInfo struct {
 	Network  string        `json:"network"`
 	Node     string        `json:"node"`    // the control node answering
 	Version  string        `json:"version"` // its software version
 	Controls []ControlInfo `json:"controls"`
-	Self     PeerInfo      `json:"self"` // the calling device
-	SSO      bool          `json:"sso"`
+	// Cosigners: the network's co-signers, in the order of their addresses (0.72.1).
+	Cosigners []CosignerInfo `json:"cosigners,omitempty"`
+	Self      PeerInfo       `json:"self"` // the calling device
+	SSO       bool           `json:"sso"`
 	// People: administrators manage the identity provider's people here (PathPeople, 0.40).
 	People bool `json:"people,omitempty"`
 	// NoGateways: groups whose devices are never gateways (0.41).

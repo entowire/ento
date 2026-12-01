@@ -106,8 +106,9 @@ func TestUIAtScale(t *testing.T) {
 		b.theme("light")
 		for _, d := range []struct{ page, sel, name string }{
 			{"people", `#people-table tbody tr`, "people"},
-			{"devices", `#device-table tbody tr:nth-child(2)`, "devices"},
+			{"devices", `#device-table tbody tr:nth-child(5)`, "devices"},
 			{"devices", `#device-table tbody tr:first-child`, "control"},
+			{"devices", `#device-table tbody tr:nth-child(2)`, "cosigner"},
 			{"groups", `#group-list > *`, "groups"},
 		} {
 			b.open(t, d.page)
@@ -134,6 +135,15 @@ func TestUIAtScale(t *testing.T) {
 	if side, _ := b.eval(`document.getElementById("device-detail").innerText`).(string); !strings.Contains(side, "One of this network's own servers") {
 		t.Errorf("the control node's panel: %q", side)
 	}
+	// Then its co-signers (0.72.1), by address, with a panel of their own.
+	if second, _ := b.eval(`document.querySelector("#device-table tbody tr:nth-child(2)").textContent`).(string); !strings.Contains(second, "Co-signer 1") || !strings.Contains(second, "100.64.0.241") {
+		t.Errorf("the second row is not the first co-signer: %q", second)
+	}
+	b.clickFirst(`#device-table tbody tr:nth-child(2)`)
+	time.Sleep(300 * time.Millisecond)
+	if side, _ := b.eval(`document.getElementById("device-detail").textContent`).(string); !strings.Contains(side, "One of the network's co-signers") || !strings.Contains(side, "100.64.0.241") {
+		t.Errorf("the co-signer's panel: %q", side)
+	}
 	var rep strings.Builder
 	fmt.Fprintf(&rep, "# Admin interface at scale\n\nData: %v\n\n| Page | Width | Theme | Load (ms) | Sticks out |\n|---|---|---|---|---|\n", counts)
 	for _, r := range results {
@@ -153,12 +163,24 @@ func startScaleUI(t *testing.T, ctx context.Context) (*Server, store.Store, *tes
 	key, _ := wgtypes.GeneratePrivateKey()
 	signing, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	port := freeUDPPort(t)
+	// Three co-signers as nodes, none answering (0.72.1: the page shows them all the same).
+	var cosURLs, cosKeys []string
+	var cosNodes []api.CosignerNode
+	for i := range 3 {
+		pub, _, _ := ed25519.GenerateKey(rand.Reader)
+		wg, _ := wgtypes.GeneratePrivateKey()
+		k := base64.StdEncoding.EncodeToString(pub)
+		cosURLs, cosKeys = append(cosURLs, "http://127.0.0.1:1"), append(cosKeys, k)
+		cosNodes = append(cosNodes, api.CosignerNode{Key: k, WireGuard: wg.PublicKey().String(),
+			Address: fmt.Sprintf("100.64.0.%d", 241+i), Endpoint: fmt.Sprintf("192.0.2.%d:53001", 1+i)})
+	}
 	srv, err := Start(ctx, Config{Name: "c1", PrivateKey: key, ListenPort: port, Endpoint: fmt.Sprintf("127.0.0.1:%d", port),
 		Space: space, Store: mem, Logf: func(string, ...any) {}, Version: "test",
 		ID: &IDConfig{Name: testIDName, Title: "Example", Key: signing, Disabled: true},
 		OIDC: &OIDCConfig{Issuer: IDIssuer(testIDName), ClientID: "ento", ClientSecret: IDClientSecret(signing, "ento"),
 			ApproveGroups: []string{"staff"}, AdminGroups: []string{"admins"}, TokenKey: make([]byte, 32)},
-		AdminUI: "net.example.test", AdminUICert: certFile, AdminUIKey: keyFile})
+		AdminUI: "net.example.test", AdminUICert: certFile, AdminUIKey: keyFile,
+		Cosigners: cosURLs, CosignerKeys: cosKeys, CosignerNodes: cosNodes})
 	if err != nil {
 		t.Fatal(err)
 	}

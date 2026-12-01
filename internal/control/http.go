@@ -696,6 +696,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request, self store.P
 		out.Controls = append(out.Controls, api.ControlInfo{Name: n.Name, Address: n.Address.String(),
 			Endpoint: n.Endpoint, LastSeen: n.LastSeen.UTC().Format(time.RFC3339)})
 	}
+	out.Cosigners = s.cosignerInfo()
 	writeJSON(w, http.StatusOK, out)
 }
 

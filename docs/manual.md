@@ -435,6 +435,13 @@ majority of the co-signers within ...` and says so at its check-ins, so the cont
 as a rights check (`rights decided on peer ...`). The co-signers log each device that asks (`...
 asked for its rights: rights N`).
 
+The dashboard lists the co-signers among the devices, after the control nodes (0.72.1; filter
+"Co-signers"): `Co-signer 1` to `3` in the order of their addresses, each with its address,
+endpoint, signing and WireGuard keys, and when it last signed freshness for the control node
+answering the page ("signing" while that was within 15 minutes); the Overview says how many are
+signing. `ento status` names their tunnels `co-signer 1` to `3` in the same order (from the map the
+device keeps), where before they were plain `peer (direct)` rows.
+
 ## Enroll the first administrator
 
 The first token is created directly in the database:

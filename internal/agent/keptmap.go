@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -141,4 +142,25 @@ func (a *runner) heard() {
 	if was {
 		a.cfg.Logf("a control node answered: its network map replaces the kept one")
 	}
+}
+
+// KeptCosigners are the co-signers as nodes (0.72) that the kept map's signed rights name, for
+// ento status to tell their tunnels from peers': what the device verified when it took the map,
+// read again without checking, in the order of their addresses (nil when there is no kept map).
+func KeptCosigners(stateDir string) []api.CosignerNode {
+	b, err := os.ReadFile(filepath.Join(stateDir, keptMapFile))
+	if err != nil {
+		return nil
+	}
+	var k keptMap
+	if json.Unmarshal(b, &k) != nil || k.Map.Signed == nil {
+		return nil
+	}
+	nodes := rights.Nodes(k.Map.Signed)
+	slices.SortStableFunc(nodes, func(a, b api.CosignerNode) int {
+		x, _ := netip.ParseAddr(a.Address)
+		y, _ := netip.ParseAddr(b.Address)
+		return x.Compare(y)
+	})
+	return nodes
 }
