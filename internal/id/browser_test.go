@@ -42,7 +42,14 @@ func TestBrowser(t *testing.T) {
 	origin := fmt.Sprintf("http://localhost:%d", ln.Addr().(*net.TCPAddr).Port)
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	st := store.NewMemory(ipam.Space{Prefix: netip.MustParsePrefix("100.64.0.0/16")})
-	p, err := New(Config{Name: "localhost", Title: "Example", Key: key, Store: st, Origin: origin,
+	var logMu sync.Mutex
+	var logs []string
+	logf := func(format string, a ...any) {
+		logMu.Lock()
+		defer logMu.Unlock()
+		logs = append(logs, fmt.Sprintf(format, a...))
+	}
+	p, err := New(Config{Name: "localhost", Title: "Example", Key: key, Store: st, Origin: origin, Logf: logf,
 		Clients: []Client{{ID: "app", Secret: testSecret, RedirectURIs: []string{origin + "/cb"}, DeviceGrant: true}}})
 	if err != nil {
 		t.Fatal(err)
@@ -177,6 +184,28 @@ func TestBrowser(t *testing.T) {
 	b.waitVisible("device-accept")
 	b.click("device-accept")
 	b.waitText("done-title", "Signed in")
+
+	// A passkey that fails in the browser (0.72.2): this one no longer verifies the person, which
+	// the sign-in requires. The page says what the browser said, and the provider logs it.
+	b.send(b.session, "WebAuthn.setUserVerified", map[string]any{"authenticatorId": b.authenticator, "isUserVerified": false})
+	q.Set("state", "s4")
+	b.open(origin + "/authorize?" + q.Encode())
+	b.waitVisible("passkey-go")
+	b.click("passkey-go")
+	b.waitText("error", "The browser said: NotAllowedError")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		logMu.Lock()
+		got := strings.Join(logs, "\n")
+		logMu.Unlock()
+		if strings.Contains(got, "a passkey (signin) failed in the browser after ") && strings.Contains(got, "NotAllowedError") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no failed passkey in the provider's log: %q", got)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // browser is a headless Chromium driven over the DevTools protocol: one page, with a virtual
@@ -185,9 +214,11 @@ type browser struct {
 	t       *testing.T
 	ws      *websocket.Conn
 	session string
-	mu      sync.Mutex
-	next    int
-	waiting map[int]chan map[string]any
+	// authenticator is the virtual passkey's ID.
+	authenticator string
+	mu            sync.Mutex
+	next          int
+	waiting       map[int]chan map[string]any
 }
 
 func startBrowser(t *testing.T, bin string) *browser {
@@ -225,9 +256,10 @@ func startBrowser(t *testing.T, bin string) *browser {
 	b.session = att["sessionId"].(string)
 	b.send(b.session, "Page.enable", nil)
 	b.send(b.session, "WebAuthn.enable", nil)
-	b.send(b.session, "WebAuthn.addVirtualAuthenticator", map[string]any{"options": map[string]any{
+	va := b.send(b.session, "WebAuthn.addVirtualAuthenticator", map[string]any{"options": map[string]any{
 		"protocol": "ctap2", "transport": "internal", "hasResidentKey": true, "hasUserVerification": true,
 		"isUserVerified": true, "automaticPresenceSimulation": true}})
+	b.authenticator, _ = va["authenticatorId"].(string)
 	return b
 }
 

@@ -1426,7 +1426,12 @@ is refused, and since 0.59.2 the page says so (set a PIN on the key, or use anot
 audit log names the check that failed; before, the page cleared its message at once, so a touch
 seemed to do nothing (found with nJoy, 2026-11-25). The passkeys' relying party is the name
   (`id.example.com`); no WebAuthn extension is asked for, and one a passkey manager returns unasked
-  (Android's always adds `credProps`) is ignored, not refused. Passwords: at least 12 characters, kept as Argon2id hashes (any PHC Argon2id
+  (Android's always adds `credProps`) is ignored, not refused. A passkey that fails in the browser
+  before anything comes back (`The passkey was not used`) is told to the provider since 0.72.2: the
+  page adds what the browser said and how long it took (`The browser said: NotAllowedError: ...
+  (N ms)`), and the control node logs `identity provider: a passkey (signin|account|setup|sign)
+  failed in the browser after N ms: NAME: MESSAGE (page focused|NOT focused, visible|hidden; the
+  browser)`. Passwords: at least 12 characters, kept as Argon2id hashes (any PHC Argon2id
   hash is taken as it is); after 10 wrong passwords or codes in 15 minutes an account takes no more passwords
   until they have passed (its passkeys still work). App secrets are sealed with a key derived from
   `ENTO_ID_KEY`.

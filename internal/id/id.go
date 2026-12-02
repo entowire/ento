@@ -235,6 +235,7 @@ func (p *Provider) routes() {
 	m.HandleFunc("POST /sign/begin", p.signBegin)
 	m.HandleFunc("POST /sign/finish", p.signFinish)
 	m.HandleFunc("POST /passkey/begin", p.passkeyBegin)
+	m.HandleFunc("POST /passkey/failed", p.passkeyFailed)
 	m.HandleFunc("POST /passkey/finish", p.passkeyFinish)
 	m.HandleFunc("POST /password", p.passwordStep)
 	m.HandleFunc("POST /password/passkey", p.passwordPasskey)

@@ -256,3 +256,56 @@ func passkeyName(ua string) string {
 	}
 	return "Passkey"
 }
+
+// passkeyFailed hears from the page that a passkey ceremony it began failed in the browser before
+// anything came back (0.72.2), and logs what the browser said, how long it took and whether the
+// page had focus and was in view: without it a refusal there leaves no trace, as a passkey that
+// works only the second time showed (docs/plan.md). Only for a ceremony that is still open; it
+// stays open, and nothing else changes.
+func (p *Provider) passkeyFailed(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Ceremony string `json:"ceremony"`
+		Name     string `json:"name"`
+		Message  string `json:"message"`
+		Millis   int64  `json:"ms"`
+		Focused  bool   `json:"focused"`
+		Visible  bool   `json:"visible"`
+		Agent    string `json:"agent"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if !p.allow(r) {
+		fail(w, http.StatusTooManyRequests, "Too many attempts. Wait a minute and try again.")
+		return
+	}
+	var c ceremony
+	if _, err := p.getState(r.Context(), "ceremony:"+in.Ceremony, false, &c); err != nil {
+		fail(w, http.StatusGone, "This sign-in has expired. Start again.")
+		return
+	}
+	state := func(b bool, yes, no string) string {
+		if b {
+			return yes
+		}
+		return no
+	}
+	p.cfg.Logf("identity provider: a passkey (%s) failed in the browser after %d ms: %s: %s (page %s, %s; %s)",
+		c.Purpose, in.Millis, plainText(in.Name, 40), plainText(in.Message, 300),
+		state(in.Focused, "focused", "NOT focused"), state(in.Visible, "visible", "hidden"), plainText(in.Agent, 200))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// plainText is s for a log line: printable, at most n bytes.
+func plainText(s string, n int) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)
+	if len(s) > n {
+		s = s[:n] + "..."
+	}
+	return s
+}

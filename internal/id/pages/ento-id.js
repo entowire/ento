@@ -77,8 +77,28 @@ function credentialJSON(c) {
   return out;
 }
 
+// passkey runs the browser's part of a ceremony the provider began (start: its answer) with how,
+// navigator.credentials.get or .create, and tells the provider when it fails before anything came
+// back (0.72.2): what the browser said, how long it took, whether the page had focus and was in
+// view. Without that a refusal in the browser leaves no trace anywhere (docs/plan.md).
+async function passkey(start, how) {
+  const t0 = performance.now();
+  try {
+    return await how({ publicKey: (how === create ? creationOptions : requestOptions)(start.publicKey) });
+  } catch (e) {
+    const report = { ceremony: start.ceremony, name: (e && e.name) || "", message: (e && e.message) || String(e),
+      ms: Math.round(performance.now() - t0), focused: document.hasFocus(), visible: document.visibilityState === "visible", agent: navigator.userAgent };
+    call("/passkey/failed", report).catch(() => {});
+    if (e && typeof e === "object") e.detail = `${report.name}: ${report.message} (${report.ms} ms)`;
+    throw e;
+  }
+}
+const get = (o) => navigator.credentials.get(o);
+const create = (o) => navigator.credentials.create(o);
+
 function passkeyError(e) {
-  if (e && (e.name === "NotAllowedError" || e.name === "AbortError")) return "The passkey was not used. Try again when you are ready.";
+  const said = e && e.detail ? " The browser said: " + e.detail : "";
+  if (e && (e.name === "NotAllowedError" || e.name === "AbortError")) return "The passkey was not used. Try again when you are ready." + said;
   if (e && e.name === "InvalidStateError") return "This passkey is registered here already.";
   return (e && e.message) || "Something went wrong.";
 }
@@ -98,7 +118,7 @@ async function busy(fn) {
 // usePasskey runs a passkey sign-in started at path with data, and returns the provider's answer.
 async function usePasskey(path, data) {
   const start = await call(path, data);
-  const cred = await navigator.credentials.get({ publicKey: requestOptions(start.publicKey) });
+  const cred = await passkey(start, get);
   return call("/passkey/finish", { ceremony: start.ceremony, credential: credentialJSON(cred) });
 }
 
@@ -301,7 +321,7 @@ function account() {
     try {
       await busy(async () => {
         const start = await call("/account/passkey/begin");
-        const cred = await navigator.credentials.create({ publicKey: creationOptions(start.publicKey) });
+        const cred = await passkey(start, create);
         await call("/account/passkey/finish", { ceremony: start.ceremony, credential: credentialJSON(cred) });
       });
       notice("Passkey added.");
@@ -386,7 +406,7 @@ async function setup() {
       $("setup-go").onclick = async () => {
         try {
           const out = await busy(async () => {
-            const cred = await navigator.credentials.create({ publicKey: creationOptions(st.publicKey) });
+            const cred = await passkey(st, create);
             return call("/setup/finish", { ceremony: st.ceremony, credential: credentialJSON(cred) });
           });
           finished(out);
@@ -421,7 +441,7 @@ function sign() {
     try {
       await busy(async () => {
         const start = await call("/sign/begin", { change: body.change });
-        const cred = await navigator.credentials.get({ publicKey: requestOptions(start.publicKey) });
+        const cred = await passkey(start, get);
         await call("/sign/finish", { ceremony: start.ceremony, credential: credentialJSON(cred) });
       });
       done("Signed", "The change is signed. ento goes on with it; you can close this tab.");
