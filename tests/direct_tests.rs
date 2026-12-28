@@ -3,7 +3,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use ento::crypto::{SigningKey, generate_x25519};
 use ento::direct::{
-    DirectManager, DirectUdpOutcome, handle_node_reflex_probe, is_valid_via,
+    DirectManager, DirectUdpOutcome, behind_nat, handle_node_reflex_probe, is_valid_via,
 };
 use ento::ledger::State;
 use ento::types::{
@@ -235,4 +235,16 @@ fn test_reflex_and_punch_probe_pong_lifecycle() {
         DirectUdpOutcome::DirectConfirmed { peer_id: 1, endpoint, is_new: true } if endpoint == d1_addr
     ));
     assert_eq!(d2.direct_endpoint(1), Some(d1_addr));
+}
+
+#[test]
+fn only_devices_behind_a_nat_send_openers() {
+    let at = |ip: [u8; 4], port| IpPort::Ipv4 { ip, port };
+    let own = [at([10, 0, 0, 2], 40001), at([198, 51, 100, 7], 40001)];
+    assert!(!behind_nat(Some(&at([198, 51, 100, 7], 40001)), &own, false));
+    assert!(behind_nat(Some(&at([203, 0, 113, 2], 40001)), &own, false));
+    assert!(behind_nat(Some(&at([203, 0, 113, 2], 40001)), &own, true));
+    // Not known yet: only a node is sure to be reachable at its own address.
+    assert!(behind_nat(None, &own, false));
+    assert!(!behind_nat(None, &own, true));
 }

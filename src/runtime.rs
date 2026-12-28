@@ -41,7 +41,7 @@ use crate::codec::{Decode, Encode};
 use crate::crypto::{Hash, SigningKey, ula_ipv6};
 use crate::direct::{
     OPENER_TTL,
-    DirectManager, DirectUdpOutcome, gather_local_candidates, gather_local_prefixes,
+    DirectManager, DirectUdpOutcome, behind_nat, gather_local_candidates, gather_local_prefixes,
     is_probe_or_pong, is_valid_via,
 };
 use crate::fabric::{
@@ -1682,6 +1682,11 @@ impl Daemon {
             }
             let openers = self.direct_mgr.take_openers();
             if !openers.is_empty()
+                && behind_nat(
+                    self.direct_mgr.reflex_addr.as_ref(),
+                    &gather_local_candidates(self.data_udp_port, None, &self.tun.name),
+                    is_node,
+                )
                 && let Ok(ttl) = self.data_udp.ttl()
                 && self.data_udp.set_ttl(OPENER_TTL).is_ok()
             {

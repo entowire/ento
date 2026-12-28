@@ -1,4 +1,6 @@
 # Usage: sudo unshare -nm --propagation private --pid --fork --kill-child bash nats.sh BINARY MODE_B MODE_C [SECONDS] [BINARY_OF_C]
+# RESTARTS=N: afterwards c restarts N times and then b, soon after each other, so that the node is often the first to
+# send to the new port. Each time the direct path has to come back.
 # b and c are behind their own NAT, two routers apart (NEAR=1: next to each other). When is there a direct path?
 # What a NAT does with packets that nobody asked for:
 #   drop: nothing   open: refuses them itself, which occupies the port for a while: then the first packet decides
@@ -16,8 +18,11 @@ local o=; [ $m = random ] && o=--random-fully; $N $r iptables -t nat -A POSTROUT
 side b x 198.51.100 $MB; side c $y 203.0.113 $MC
 A="$N a $B -d $W/a"; $A init --address 192.0.2.1:7777 --ipv4 100.111.0.0/24 >/dev/null; $A up >$W/a.log 2>&1 & sleep 1
 bin() { [ $1 = c ] && echo $BC || echo $B; }
-for n in b c; do U=$($A invite | grep -oE 'ento:[^ ]+'); $N $n $(bin $n) -d $W/$n join --name $n "$U" >/dev/null; $N $n $(bin $n) -d $W/$n up >$W/$n.log 2>&1 & sleep 1.5; done
-s=$(date +%s); r="FAIL  no direct path in $T s"; while [ $(($(date +%s)-s)) -lt $T ]; do
-$N b $B -d $W/b status | grep -q "#3.*direct" && $N c $BC -d $W/c status | grep -q "#2.*direct" && { r="ok    direct after $(($(date +%s)-s)) s"; break; }; sleep 0.5; done
+for n in b c; do U=$($A invite | grep -oE 'ento:[^ ]+'); $N $n $(bin $n) -d $W/$n join --name $n "$U" >/dev/null; $N $n $(bin $n) -d $W/$n up >$W/$n.log 2>&1 & echo $! >$W/$n.pid; sleep 1.5; done
+direct() { local s=$(date +%s); while [ $(($(date +%s)-s)) -lt $T ]; do
+$N b $B -d $W/b status 2>/dev/null | grep -q "#3.*direct" && $N c $BC -d $W/c status 2>/dev/null | grep -q "#2.*direct" && { echo "$(($(date +%s)-s)) s"; return; }; sleep 0.5; done; return 1; }
+t=$(direct) && r="ok    direct after $t" || r="FAIL  no direct path in $T s"
+for n in c b; do for i in $(seq ${RESTARTS:-0}); do kill $(cat $W/$n.pid); sleep 0.3; $N $n $(bin $n) -d $W/$n up >>$W/$n.log 2>&1 & echo $! >$W/$n.pid
+sleep 1.5; t=$(direct) && r="$r, $n again after $t" || r="$r, FAIL $n restarted: not in $T s"; done; done
 $N b ping -c3 -i.3 -W2 100.111.0.3 >/dev/null || r="$r, FAIL no ping"
 echo "$r: $MB - $MC${NEAR:+, near}"; [ -z "$V" ] || for n in b c; do echo "-- $n"; tail -5 $W/$n.log; done

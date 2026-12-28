@@ -94,6 +94,20 @@ fn is_tunnel_interface(name: &str) -> bool {
         .is_some_and(|raw| is_tunnel_iface_type(&raw))
 }
 
+/// Whether our packets go through a router that translates addresses. Only then openers are of use, and
+/// only then they are safe: one that reaches the other router before its device sent anything occupies the
+/// port there, and that device gets another one, towards everybody.
+/// `seen` is our address as a node sees it; a node that nobody told is where its address says.
+pub fn behind_nat(seen: Option<&IpPort>, own: &[IpPort], is_node: bool) -> bool {
+    match seen {
+        Some(s) => {
+            let ip = socket_addr_from_ip_port(s).ip();
+            !own.iter().any(|o| socket_addr_from_ip_port(o).ip() == ip)
+        }
+        None => !is_node,
+    }
+}
+
 /// Enumerate local non-loopback, non-link-local IPv4 addresses on non-tunnel interfaces other than `exclude_iface`.
 pub fn gather_local_candidates(
     data_port: u16,
