@@ -101,8 +101,8 @@ devices, address ranges or tags. A device gets its tags with the invite (`--tags
 
 ```sh
 ento policy                                        # the rules and their numbers
-ento tag set --key admin.key DEVICE_NUM staff      # numbers and tags are in `ento status`
-ento allow --key admin.key --from tag:staff --to device:2 --ports tcp:22,icmp
+ento tag set --key admin.key laptop staff          # names, numbers and tags are in `ento status`
+ento allow --key admin.key --from tag:staff --to device:server --ports tcp:22,icmp
 ento policy remove --key admin.key RULE_NUM
 ```
 
@@ -199,8 +199,8 @@ Keep a second admin key.
 Any Linux device can become a node later, while it runs, and a device again:
 
 ```sh
-ento node add --key admin.key DEVICE_NUM HOST:7777    # numbers are in `ento status`
-ento node remove --key admin.key DEVICE_NUM
+ento node add --key admin.key DEVICE HOST:7777    # its name or number in `ento status`
+ento node remove --key admin.key DEVICE
 ```
 
 `HOST:7777` is where the other devices reach it. The node listens on that UDP port on all its addresses, so

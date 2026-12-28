@@ -146,7 +146,7 @@ Usage:
 
 Options:
   --iface NAME           TUN interface name (default: ento0, or next free entoN)
-  --exit DEVICE_NUM      Route Internet traffic through this exit device
+  --exit DEVICE          Route Internet traffic through this exit device (its name or number)
   --name-as LABEL        Publish device names under LABEL.internal
   --hosts                Use /etc/hosts instead of systemd-resolved (requires --name-as)
 
@@ -176,42 +176,48 @@ Options:
 Remove a device from the network and immediately cut its access.
 
 Usage:
-  ento revoke --key ADMIN.KEY [--out FILE] <DEVICE_NUM>
+  ento revoke --key ADMIN.KEY [--out FILE] <DEVICE>
+
+DEVICE is a name or number from 'ento status'.
 
 Example:
-  ento revoke --key admin.key 2",
+  ento revoke --key admin.key old-laptop",
         "node" | "add-node" | "remove-node" => "\
 Manage consensus nodes in Root, or point a stranded device at a recovered node.
 
 Usage:
-  ento node add --key ADMIN.KEY [--out FILE] <DEVICE_NUM> <HOST:PORT>
-  ento node remove --key ADMIN.KEY [--out FILE] <DEVICE_NUM>
+  ento node add --key ADMIN.KEY [--out FILE] <DEVICE> <HOST:PORT>
+  ento node remove --key ADMIN.KEY [--out FILE] <DEVICE>
   ento node use <HOST:PORT/WG_KEY_HEX>
 
+DEVICE is a name or number from 'ento status'.
+
 Examples:
-  ento node add --key admin.key 2 203.0.113.11:7777
+  ento node add --key admin.key server-2 203.0.113.11:7777
   ento node use 203.0.113.11:7777/0123456789abcdef...",
         "route" => "\
 Set or clear advertised subnet or exit routes for a device.
 
 Usage:
-  ento route set --key ADMIN.KEY [--out FILE] <DEVICE_NUM> <CIDR[,CIDR...]>
-  ento route clear --key ADMIN.KEY [--out FILE] <DEVICE_NUM>
+  ento route set --key ADMIN.KEY [--out FILE] <DEVICE> <CIDR[,CIDR...]>
+  ento route clear --key ADMIN.KEY [--out FILE] <DEVICE>
+
+DEVICE is a name or number from 'ento status'.
 
 Examples:
-  ento route set --key admin.key 2 0.0.0.0/0
-  ento route set --key admin.key 3 10.20.0.0/24,fd12::/64",
+  ento route set --key admin.key server 0.0.0.0/0
+  ento route set --key admin.key office 10.20.0.0/24,fd12::/64",
         "tag" => "\
 Set or clear the tags of a device. Access rules can name a tag instead of single devices.
 
 Usage:
-  ento tag set --key ADMIN.KEY [--out FILE] <DEVICE_NUM> <TAG[,TAG...]>
-  ento tag clear --key ADMIN.KEY [--out FILE] <DEVICE_NUM>
+  ento tag set --key ADMIN.KEY [--out FILE] <DEVICE> <TAG[,TAG...]>
+  ento tag clear --key ADMIN.KEY [--out FILE] <DEVICE>
 
-'set' replaces all tags the device has. 'ento status' shows device numbers and tags.
+'set' replaces all tags the device has. DEVICE is a name or number from 'ento status'.
 
 Example:
-  ento tag set --key admin.key 3 staff,printers",
+  ento tag set --key admin.key laptop staff,printers",
         "policy" => "\
 Show current access rules with their numbers, remove one, or clear all (deny all).
 
@@ -229,13 +235,13 @@ Usage:
   ento allow --key ADMIN.KEY [--out FILE] --from SEL --to SEL --ports PORTS
 
 Selectors:
-  any | internet | device:N | tag:NAME | prefix:CIDR
+  any | internet | device:NAME | device:NUMBER | tag:NAME | prefix:CIDR
 
 Ports (comma-separated):
   all | icmp | tcp:PORT[-PORT] | udp:PORT[-PORT]
 
 Example:
-  ento allow --key admin.key --from tag:staff --to device:2 --ports tcp:22,icmp",
+  ento allow --key admin.key --from tag:staff --to device:server --ports tcp:22,icmp",
         "admin" => "\
 Manage network admins and approval threshold.
 
@@ -270,7 +276,7 @@ Recover a network onto existing or replacement nodes using the recovery key.
 
 Usage:
   # Recover onto existing device(s) in the ledger (works while 'up' is running or stopped):
-  ento recover --key RECOVERY.KEY --node <DEV=HOST:PORT> [--node ...]
+  ento recover --key RECOVERY.KEY --node <DEVICE=HOST:PORT> [--node ...]
                     [--admin KEY_OR_PUBKEY ...] [--threshold N]
                     [--new-recovery KEY_OR_PUBKEY] [--out FILE]
 
@@ -363,7 +369,24 @@ fn parse_prefix(s: &str) -> Result<Prefix, String> {
     Err(format!("invalid IP in CIDR '{s}'"))
 }
 
-fn parse_selector(s: &str) -> Result<Selector, String> {
+/// The number of the device that a person names by its number or its name. A number always means the number.
+fn find_device(state: &State, s: &str) -> Result<u32, String> {
+    let found = match s.parse::<u32>() {
+        Ok(num) => state.devices.contains_key(&num).then_some(num),
+        Err(_) => state.devices.iter().find(|(_, d)| d.name.as_str() == s).map(|(&num, _)| num),
+    };
+    found.ok_or_else(|| format!("no device '{s}' in the network (see 'ento status')"))
+}
+
+/// `#3 (laptop)`, to say which one was found.
+fn device_text(state: &State, num: u32) -> String {
+    match state.devices.get(&num) {
+        Some(d) => format!("#{num} ({})", d.name.as_str()),
+        None => format!("#{num}"),
+    }
+}
+
+fn parse_selector(state: &State, s: &str) -> Result<Selector, String> {
     if s == "any" {
         return Ok(Selector::Any);
     }
@@ -371,8 +394,7 @@ fn parse_selector(s: &str) -> Result<Selector, String> {
         return Ok(Selector::Internet);
     }
     if let Some(rest) = s.strip_prefix("device:") {
-        let n: u32 = rest.parse().map_err(|_| "invalid device number")?;
-        return Ok(Selector::Device(n));
+        return Ok(Selector::Device(find_device(state, rest)?));
     }
     if let Some(rest) = s.strip_prefix("tag:") {
         return Ok(Selector::Tag(Label::new(rest).map_err(|e| e.to_string())?));
@@ -381,7 +403,7 @@ fn parse_selector(s: &str) -> Result<Selector, String> {
         return Ok(Selector::Prefix(parse_prefix(rest)?));
     }
     Err(format!(
-        "invalid selector '{s}' (use any, internet, device:N, tag:NAME, prefix:CIDR)"
+        "invalid selector '{s}' (use any, internet, device:NAME, tag:NAME, prefix:CIDR)"
     ))
 }
 
@@ -686,7 +708,7 @@ fn finalize_admin_entry(
     if let Some(url) = invite_url {
         print_invite(&url);
     } else {
-        println!("{msg}");
+        println!("{description}: {msg}");
     }
     Ok(())
 }
@@ -1188,10 +1210,11 @@ fn cmd_up(opts: &GlobalOpts) -> Result<(), String> {
             "--exit" | "-exit" => {
                 i += 1;
                 let s = args.get(i).ok_or("missing --exit")?;
-                active_exit = Some(
-                    s.parse()
-                        .map_err(|_| format!("invalid --exit device number: {s}"))?,
-                );
+                // A number may be of a device that is not there yet.
+                active_exit = Some(match s.parse() {
+                    Ok(num) => num,
+                    Err(_) => find_device(&load_state(dir)?, s)?,
+                });
             }
             "--name-as" | "-name-as" => {
                 i += 1;
@@ -1391,7 +1414,7 @@ fn cmd_policy(opts: &GlobalOpts) -> Result<(), String> {
         [] => {
             println!("Policy ({} rules):", rules.len());
             for (idx, r) in rules.iter().enumerate() {
-                println!("  [{idx}] {}", fmt_rule(r));
+                println!("  [{idx}] {}", fmt_rule(r, Some(&state)));
             }
             return Ok(());
         }
@@ -1404,7 +1427,7 @@ fn cmd_policy(opts: &GlobalOpts) -> Result<(), String> {
             if idx >= rules.len() {
                 return Err(format!("no rule {idx} (run 'ento policy' for the numbers)"));
             }
-            format!("Remove policy rule [{idx}] {}", fmt_rule(&rules.remove(idx)))
+            format!("Remove policy rule [{idx}] {}", fmt_rule(&rules.remove(idx), Some(&state)))
         }
         ["remove", ..] => return Err("policy remove requires <RULE_NUM>".into()),
         [other, ..] => return Err(format!("unknown arg: {other} (run 'ento policy --help')")),
@@ -1467,17 +1490,18 @@ fn cmd_allow(opts: &GlobalOpts) -> Result<(), String> {
     let from_raw = from_s.ok_or("allow requires --from")?;
     let to_raw = to_s.ok_or("allow requires --to")?;
     let ports_raw = ports_s.ok_or("allow requires --ports")?;
-    let from = parse_selector(&from_raw)?;
-    let to = parse_selector(&to_raw)?;
+    let state = load_state(dir)?;
+    let from = parse_selector(&state, &from_raw)?;
+    let to = parse_selector(&state, &to_raw)?;
     let ports = parse_ports(&ports_raw)?;
 
-    let state = load_state(dir)?;
     let was = Record::Policy(state.policy.clone()).record_hash(RecordId::Policy);
     let mut new_pol = state.policy.clone();
     let rule = Rule { from: vec![from], to: vec![to], ports };
     if new_pol.rules.contains(&rule) {
         return Err("this rule exists already".into());
     }
+    let desc = format!("Allow {}", fmt_rule(&rule, Some(&state)));
     new_pol.rules.push(rule);
     let now = now_unix();
     let body = EntryBody {
@@ -1498,7 +1522,7 @@ fn cmd_allow(opts: &GlobalOpts) -> Result<(), String> {
         opts,
         out_file.as_deref(),
         "entry",
-        format!("Allow {from_raw} -> {to_raw} ports {ports_raw}"),
+        desc,
         None,
     )
 }
@@ -1520,12 +1544,10 @@ fn cmd_revoke(opts: &GlobalOpts) -> Result<(), String> {
         i += 1;
     }
     if pos.len() != 1 {
-        return Err("revoke requires <DEVICE_NUM> (run 'ento revoke --help')".into());
+        return Err("revoke requires <DEVICE> (run 'ento revoke --help')".into());
     }
-    let num: u32 = pos[0]
-        .parse()
-        .map_err(|_| format!("invalid device number: {}", pos[0]))?;
     let state = load_state(dir)?;
+    let num = find_device(&state, pos[0])?;
     let dev = state.devices.get(&num).ok_or("device not found")?;
     let was = Record::Device(dev.clone()).record_hash(RecordId::Device(num));
     let now = now_unix();
@@ -1557,7 +1579,7 @@ fn cmd_node(opts: &GlobalOpts) -> Result<(), String> {
         Some("remove") => cmd_remove_node(opts, &opts.rest[1..]),
         Some("use") => cmd_node_use(opts, &opts.rest[1..]),
         _ => Err(
-            "node requires 'add <DEVICE_NUM> <HOST:PORT>', 'remove <DEVICE_NUM>', or 'use <HOST:PORT/WG_KEY>'"
+            "node requires 'add <DEVICE> <HOST:PORT>', 'remove <DEVICE>', or 'use <HOST:PORT/WG_KEY>'"
                 .into(),
         ),
     }
@@ -1596,33 +1618,33 @@ fn cmd_route(opts: &GlobalOpts) -> Result<(), String> {
         i += 1;
     }
 
+    let state = load_state(dir)?;
     let (num, routes, desc) = match pos.first().copied() {
         Some("set") => {
             if pos.len() != 3 {
-                return Err("route set requires <DEVICE_NUM> <CIDR[,CIDR...]>".into());
+                return Err("route set requires <DEVICE> <CIDR[,CIDR...]>".into());
             }
-            let num: u32 = pos[1].parse().map_err(|_| "invalid DEVICE_NUM")?;
+            let num = find_device(&state, pos[1])?;
             let mut routes = Vec::new();
             for part in pos[2].split(',').filter(|x| !x.is_empty()) {
                 routes.push(parse_prefix(part.trim())?);
             }
-            (num, routes, format!("Set routes for device #{num} to {}", pos[2]))
+            (num, routes, format!("Set routes of device {} to {}", device_text(&state, num), pos[2]))
         }
         Some("clear") => {
             if pos.len() != 2 {
-                return Err("route clear requires <DEVICE_NUM>".into());
+                return Err("route clear requires <DEVICE>".into());
             }
-            let num: u32 = pos[1].parse().map_err(|_| "invalid DEVICE_NUM")?;
-            (num, Vec::new(), format!("Clear routes for device #{num}"))
+            let num = find_device(&state, pos[1])?;
+            (num, Vec::new(), format!("Clear routes of device {}", device_text(&state, num)))
         }
         _ => {
             return Err(
-                "route requires 'set <DEVICE_NUM> <CIDR,...>' or 'clear <DEVICE_NUM>'".into(),
+                "route requires 'set <DEVICE> <CIDR,...>' or 'clear <DEVICE>'".into(),
             );
         }
     };
 
-    let state = load_state(dir)?;
     let old_dev = state
         .devices
         .get(&num)
@@ -1675,19 +1697,20 @@ fn cmd_tag(opts: &GlobalOpts) -> Result<(), String> {
     let (num, tags) = match pos[..] {
         ["set", num, tags] => (num, parse_tags(tags)?),
         ["clear", num] => (num, Vec::new()),
-        _ => return Err("tag requires 'set <DEVICE_NUM> <TAG,...>' or 'clear <DEVICE_NUM>'".into()),
+        _ => return Err("tag requires 'set <DEVICE> <TAG,...>' or 'clear <DEVICE>'".into()),
     };
     if pos[0] == "set" && tags.is_empty() {
         return Err("no tags given (use 'ento tag clear' to remove all)".into());
     }
-    let num: u32 = num.parse().map_err(|_| "invalid DEVICE_NUM")?;
+    let state = load_state(dir)?;
+    let num = find_device(&state, num)?;
+    let device = device_text(&state, num);
     let names: Vec<&str> = tags.iter().map(|t| t.as_str()).collect();
     let desc = match names[..] {
-        [] => format!("Clear tags of device #{num}"),
-        _ => format!("Set tags of device #{num} to {}", names.join(",")),
+        [] => format!("Clear tags of device {device}"),
+        _ => format!("Set tags of device {device} to {}", names.join(",")),
     };
 
-    let state = load_state(dir)?;
     let old_dev = state
         .devices
         .get(&num)
@@ -1735,15 +1758,12 @@ fn cmd_add_node(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
         i += 1;
     }
     if pos.len() != 2 {
-        return Err("node add requires <DEVICE_NUM> <HOST:PORT>".into());
+        return Err("node add requires <DEVICE> <HOST:PORT>".into());
     }
-    let num: u32 = pos[0].parse().map_err(|_| "invalid DEVICE_NUM")?;
     let addr = HostPort::parse_uri(pos[1]).map_err(|e| format!("invalid address: {e}"))?;
 
     let state = load_state(&opts.dir)?;
-    if !state.devices.contains_key(&num) {
-        return Err(format!("device #{num} not found in ledger"));
-    }
+    let num = find_device(&state, pos[0])?;
     let was = Record::Root(state.root.clone()).record_hash(RecordId::Root);
     let mut new_root = state.root.clone();
     new_root.nodes.retain(|n| n.device != num);
@@ -1772,7 +1792,7 @@ fn cmd_add_node(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
         opts,
         out_file.as_deref(),
         "entry",
-        format!("Add consensus node #{num} at {}", pos[1]),
+        format!("Add consensus node {} at {}", device_text(&state, num), pos[1]),
         None,
     )
 }
@@ -1792,13 +1812,10 @@ fn cmd_remove_node(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
         i += 1;
     }
     if pos.len() != 1 {
-        return Err("node remove requires <DEVICE_NUM>".into());
+        return Err("node remove requires <DEVICE>".into());
     }
-    let num: u32 = pos[0]
-        .parse()
-        .map_err(|_| format!("invalid device number: {}", pos[0]))?;
-
     let state = load_state(&opts.dir)?;
+    let num = find_device(&state, pos[0])?;
     let was = Record::Root(state.root.clone()).record_hash(RecordId::Root);
     let mut new_root = state.root.clone();
     new_root.nodes.retain(|n| n.device != num);
@@ -1825,7 +1842,7 @@ fn cmd_remove_node(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
         opts,
         out_file.as_deref(),
         "entry",
-        format!("Remove consensus node #{num}"),
+        format!("Remove consensus node {}", device_text(&state, num)),
         None,
     )
 }
@@ -2411,7 +2428,7 @@ fn apply_recover_entry(dir: &Path, entry: Entry, tpm_device: Option<&Path>) -> R
 fn cmd_recover(opts: &GlobalOpts) -> Result<(), String> {
     let dir = &opts.dir;
     let args = &opts.rest;
-    let mut nodes: Vec<(u32, HostPort)> = Vec::new();
+    let mut nodes: Vec<(String, HostPort)> = Vec::new();
     let mut new_nodes: Vec<(Label, HostPort)> = Vec::new();
     let mut new_admins_args: Vec<String> = Vec::new();
     let mut new_threshold: Option<u8> = None;
@@ -2434,11 +2451,10 @@ fn cmd_recover(opts: &GlobalOpts) -> Result<(), String> {
                 let s = args.get(i).ok_or("missing --node")?;
                 let (num_s, addr_s) = s
                     .split_once('=')
-                    .ok_or("--node expects DEVICE_NUM=HOST:PORT")?;
-                let num: u32 = num_s.parse().map_err(|_| "invalid device number in --node")?;
+                    .ok_or("--node expects DEVICE=HOST:PORT")?;
                 let hp = HostPort::parse_uri(addr_s)
                     .map_err(|e| format!("invalid address in --node: {e}"))?;
-                nodes.push((num, hp));
+                nodes.push((num_s.to_string(), hp));
             }
             "--new-node" => {
                 i += 1;
@@ -2545,12 +2561,10 @@ fn cmd_recover(opts: &GlobalOpts) -> Result<(), String> {
     let mut changes: Vec<Change> = Vec::new();
     let mut new_root = state.root.clone();
     new_root.nodes.clear();
-    for (num, addr) in &nodes {
-        if !state.devices.contains_key(num) {
-            return Err(format!("device #{num} not found in ledger"));
-        }
+    for (device, addr) in &nodes {
+        let num = find_device(&state, device)?;
         new_root.nodes.push(NodeEntry {
-            device: *num,
+            device: num,
             address: addr.clone(),
         });
     }

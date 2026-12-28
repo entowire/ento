@@ -1055,11 +1055,15 @@ fn fmt_prefix(p: &Prefix) -> String {
     }
 }
 
-fn fmt_selector(s: &Selector) -> String {
+fn fmt_selector(s: &Selector, state: Option<&State>) -> String {
     match s {
         Selector::Any => "any".into(),
         Selector::Internet => "internet".into(),
-        Selector::Device(n) => format!("device:{n}"),
+        Selector::Device(n) => match state.and_then(|s| s.devices.get(n)) {
+            // A name of digits only would look like a number.
+            Some(d) if d.name.as_str().parse::<u32>().is_err() => format!("device:{}", d.name.as_str()),
+            _ => format!("device:{n}"),
+        },
         Selector::Tag(t) => format!("tag:{}", t.as_str()),
         Selector::Prefix(p) => format!("prefix:{}", fmt_prefix(p)),
     }
@@ -1076,9 +1080,10 @@ fn fmt_ports(p: &Ports) -> String {
     }
 }
 
-pub fn fmt_rule(r: &crate::types::Rule) -> String {
-    let f: Vec<String> = r.from.iter().map(fmt_selector).collect();
-    let t: Vec<String> = r.to.iter().map(fmt_selector).collect();
+/// With a `state`, devices have their names from there; without, the numbers that are signed.
+pub fn fmt_rule(r: &crate::types::Rule, state: Option<&State>) -> String {
+    let f: Vec<String> = r.from.iter().map(|s| fmt_selector(s, state)).collect();
+    let t: Vec<String> = r.to.iter().map(|s| fmt_selector(s, state)).collect();
     let p: Vec<String> = r.ports.iter().map(fmt_ports).collect();
     format!("{} -> {} [{}]", f.join(","), t.join(","), p.join(","))
 }
@@ -1159,9 +1164,9 @@ fn fmt_root_diff(old: Option<&Root>, new: &Root, out: &mut Vec<String>) {
 
 fn fmt_policy_diff(old: Option<&Policy>, new: &Policy, out: &mut Vec<String>) {
     let old_set: Vec<String> = old
-        .map(|p| p.rules.iter().map(fmt_rule).collect())
+        .map(|p| p.rules.iter().map(|r| fmt_rule(r, None)).collect())
         .unwrap_or_default();
-    let new_set: Vec<String> = new.rules.iter().map(fmt_rule).collect();
+    let new_set: Vec<String> = new.rules.iter().map(|r| fmt_rule(r, None)).collect();
     if new_set.is_empty() {
         out.push("    rules: (empty — default deny)".into());
     }
