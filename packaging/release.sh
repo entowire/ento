@@ -14,6 +14,8 @@ packaging/notices.py --check
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 bin=${1:-$tmp}; [ $# = 1 ] || check/build-static.sh "$bin" x86_64 aarch64 armv7
 [ "$("$bin/ento" --version)" = "ento $v" ] || { echo "the binary is not version $v" >&2; exit 1; }
+# A release that is not finished, for example not signed, leaves nothing behind.
+trap 'rm -rf "$tmp" "$out"' EXIT
 mkdir -p "$out"
 install -m 0755 "$bin/ento" "$out/ento-linux-amd64"
 install -m 0755 "$bin/ento-aarch64" "$out/ento-linux-arm64"
@@ -31,4 +33,5 @@ mv "$tmp/release" "$out/ento-$v.release"
 "$out/ento-linux-amd64" release verify --version "$v" "$out/ento-$v.release" "${files[@]}" >/dev/null
 (cd "$out" && sha256sum -- * >"$tmp/SHA256SUMS" && mv "$tmp/SHA256SUMS" . && sha256sum -c --quiet SHA256SUMS)
 git tag -a "v$v" -m "ento $v"
+trap 'rm -rf "$tmp"' EXIT
 echo "$out is ready and tagged v$v"
