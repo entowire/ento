@@ -213,9 +213,14 @@ impl TunDevice {
         mtu: u16,
     ) -> io::Result<()> {
         let idx = if_index(&self.name)?;
+        // Many servers turn IPv6 off for new interfaces. That is about their own networks; this one needs it.
+        let off = format!("/proc/sys/net/ipv6/conf/{}/disable_ipv6", self.name);
+        if std::fs::read_to_string(&off).is_ok_and(|v| v.trim() != "0") {
+            let _ = std::fs::write(&off, "0");
+        }
         nl_set_link_up_mtu(idx, mtu as u32)?;
         nl_add_addr(idx, IpAddr::V4(v4), v4_prefix)?;
-        // IPv6 may be disabled on some minimal kernels/containers; allow EAFNOSUPPORT/EOPNOTSUPP gracefully
+        // Without IPv6 (a kernel without it, or a container that may not turn it on) IPv4 still works.
         if let Err(e) = nl_add_addr(idx, IpAddr::V6(v6), 48) {
             if !matches!(
                 e.raw_os_error(),
@@ -223,6 +228,10 @@ impl TunDevice {
             ) {
                 return Err(e);
             }
+            eprintln!(
+                "warning: {} has no IPv6 address, only IPv4 works: IPv6 is off on this system ({e})",
+                self.name
+            );
         }
         Ok(())
     }
