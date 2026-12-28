@@ -22,7 +22,7 @@ P
 echo "== files"
 ok "init" e a init --address 192.0.2.1:7777 --ipv4 100.111.0.0/24 --admin-key a1.key --recovery-key r1.key
 grep -Eo '"(admin|recovery)_key[^,]*' $W/a/identity.json; echo "modes: $(stat -c '%n %a' a1.key r1.key $W/a/identity.json | tr '\n' ' ')"
-no "init over existing key" e b init --address 192.0.2.2:7777 --admin-key a1.key --recovery-key rx.key; ls $W/b rx.key 2>&1 | head -3
+no "init, new key over an existing one" e b init --address 192.0.2.2:7777 --no-passphrase --admin-key a1.key --recovery-key rx.key; ls $W/b rx.key 2>&1 | head -3
 up a; sleep 1.5
 no "invite without key" e a invite
 ENTO_PASSPHRASE=bad no "invite with wrong passphrase" e a -k a1.key invite
