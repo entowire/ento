@@ -42,7 +42,7 @@ pub struct NameTable {
     forward: BTreeMap<String, (Vec<Ipv4Addr>, Vec<Ipv6Addr>)>,
     reverse: BTreeMap<String, String>,
     // Keep device-number order independently of the forward map's name order.
-    hosts: Vec<(Ipv4Addr, Ipv6Addr, String)>,
+    hosts: Vec<(Ipv4Addr, Option<Ipv6Addr>, String)>,
 }
 
 impl NameTable {
@@ -67,18 +67,32 @@ impl NameTable {
             let addresses = table.forward.entry(name.clone()).or_default();
             addresses.0.push(ipv4);
             addresses.1.push(ipv6);
-            table.hosts.push((ipv4, ipv6, name.clone()));
+            table.hosts.push((ipv4, Some(ipv6), name.clone()));
             table.reverse.insert(ipv4_arpa(ipv4), name.clone());
             table.reverse.insert(ipv6_arpa(ipv6), name);
         }
         table
     }
 
+    /// For a machine where ento has no IPv6: its programs would try those addresses in vain.
+    pub fn without_ipv6(mut self) -> Self {
+        for (_, ipv6) in self.forward.values_mut() {
+            ipv6.clear();
+        }
+        for (_, ipv6, _) in &mut self.hosts {
+            *ipv6 = None;
+        }
+        self
+    }
+
     /// Format hosts-file body lines in ledger device-number order.
     pub fn hosts_entries(&self) -> String {
         let mut body = String::new();
         for (ipv4, ipv6, name) in &self.hosts {
-            body.push_str(&format!("{ipv4} {name}\n{ipv6} {name}\n"));
+            body.push_str(&format!("{ipv4} {name}\n"));
+            if let Some(ipv6) = ipv6 {
+                body.push_str(&format!("{ipv6} {name}\n"));
+            }
         }
         body
     }
@@ -831,6 +845,18 @@ mod tests {
             answers[0].2,
             ula_ipv6(&state.network, 1).octets()
         );
+    }
+
+    #[test]
+    fn without_ipv6_names_have_only_ipv4_addresses() {
+        let table = NameTable::from_state(&test_state(), "home.internal");
+        let v6_lines = |t: &NameTable| t.hosts_entries().lines().filter(|l| l.contains("::")).count();
+        assert!(v6_lines(&table) > 0);
+        let lines = table.hosts_entries().lines().count();
+        let table = table.without_ipv6();
+        assert_eq!(v6_lines(&table), 0);
+        assert_eq!(table.hosts_entries().lines().count(), lines / 2);
+        assert!(table.forward.values().all(|(v4, v6)| !v4.is_empty() && v6.is_empty()));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::ffi::CString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -99,6 +99,9 @@ pub struct TunDevice {
     pub name: String,
     file: File,
     provided: Option<Provided>,
+    ipv6: bool,
+    /// Refusals of IPv6 connections, read as if the system had sent them. Only used without IPv6.
+    refusals: VecDeque<Vec<u8>>,
 }
 
 impl IfReq {
@@ -171,6 +174,8 @@ impl TunDevice {
             name: actual_name,
             file,
             provided: None,
+            ipv6: true,
+            refusals: VecDeque::new(),
         })
     }
 
@@ -181,7 +186,13 @@ impl TunDevice {
             name,
             file,
             provided: Some(Provided { request, host }),
+            ipv6: true,
+            refusals: VecDeque::new(),
         })
+    }
+
+    pub fn has_ipv6(&self) -> bool {
+        self.ipv6
     }
 
     pub fn is_provided(&self) -> bool {
@@ -206,17 +217,22 @@ impl TunDevice {
     }
 
     pub fn configure(
-        &self,
+        &mut self,
         v4: Ipv4Addr,
         v4_prefix: u8,
         v6: Ipv6Addr,
         mtu: u16,
     ) -> io::Result<()> {
         let idx = if_index(&self.name)?;
-        // Many servers turn IPv6 off for new interfaces. That is about their own networks; this one needs it.
-        let off = format!("/proc/sys/net/ipv6/conf/{}/disable_ipv6", self.name);
-        if std::fs::read_to_string(&off).is_ok_and(|v| v.trim() != "0") {
-            let _ = std::fs::write(&off, "0");
+        // Many servers turn IPv6 off for new interfaces, to keep their network cards without it. ento's own
+        // interface needs it. Off for `all` means that nobody wants it on this machine: then it stays off.
+        let conf = |name: &str| format!("/proc/sys/net/ipv6/conf/{name}/disable_ipv6");
+        let is_off = |name: &str| std::fs::read_to_string(conf(name)).is_ok_and(|v| v.trim() != "0");
+        if is_off(&self.name) && !is_off("all") && std::fs::write(conf(&self.name), "0").is_ok() {
+            println!(
+                "IPv6 is off for new interfaces on this system; turned it on for {} only",
+                self.name
+            );
         }
         nl_set_link_up_mtu(idx, mtu as u32)?;
         nl_add_addr(idx, IpAddr::V4(v4), v4_prefix)?;
@@ -228,8 +244,9 @@ impl TunDevice {
             ) {
                 return Err(e);
             }
+            self.ipv6 = false;
             eprintln!(
-                "warning: {} has no IPv6 address, only IPv4 works: IPv6 is off on this system ({e})",
+                "warning: IPv6 is off on this system, so {} has only an IPv4 address ({e})",
                 self.name
             );
         }
@@ -324,6 +341,10 @@ impl TunDevice {
     }
 
     pub fn read_packet(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+        if let Some(refusal) = self.refusals.pop_front() {
+            buf[..refusal.len()].copy_from_slice(&refusal);
+            return Ok(Some(refusal.len()));
+        }
         match self.file.read(buf) {
             Ok(n) => Ok(Some(n)),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
@@ -332,12 +353,58 @@ impl TunDevice {
     }
 
     pub fn write_packet(&mut self, pkt: &[u8]) -> io::Result<usize> {
+        // The other devices know an IPv6 address for this one. The system drops what arrives there, and
+        // a program would wait for seconds before it tries IPv4. A refusal makes it do so at once.
+        if !self.ipv6
+            && self.refusals.len() < 64
+            && let Some(refusal) = refuse_ipv6_connection(pkt)
+        {
+            self.refusals.push_back(refusal);
+            return Ok(pkt.len());
+        }
         self.file.write(pkt)
     }
 
     pub fn raw_fd(&self) -> i32 {
         self.file.as_raw_fd()
     }
+}
+
+/// The reset that answers a new TCP connection over IPv6 (RFC 9293, 3.5.2); nothing for other packets.
+fn refuse_ipv6_connection(pkt: &[u8]) -> Option<Vec<u8>> {
+    const SYN: u8 = 0x02;
+    const RST: u8 = 0x04;
+    const ACK: u8 = 0x10;
+    let tcp = pkt.get(40..60)?;
+    if pkt[0] >> 4 != 6 || pkt[6] != 6 || tcp[13] & (SYN | RST | ACK) != SYN {
+        return None;
+    }
+    let mut out = vec![0u8; 60];
+    out[0] = 0x60;
+    out[5] = 20; // payload length
+    out[6] = 6; // TCP
+    out[7] = 64; // hop limit
+    out[8..24].copy_from_slice(&pkt[24..40]);
+    out[24..40].copy_from_slice(&pkt[8..24]);
+    out[40..42].copy_from_slice(&tcp[2..4]);
+    out[42..44].copy_from_slice(&tcp[0..2]);
+    let seq = u32::from_be_bytes([tcp[4], tcp[5], tcp[6], tcp[7]]);
+    // The SYN counts as one byte, and data in it is acknowledged too.
+    let payload = usize::from(u16::from_be_bytes([pkt[4], pkt[5]]));
+    let data = payload.saturating_sub(usize::from(tcp[12] >> 4) * 4) as u32;
+    out[48..52].copy_from_slice(&seq.wrapping_add(1).wrapping_add(data).to_be_bytes());
+    out[52] = 5 << 4; // header length in words
+    out[53] = RST | ACK;
+    // Checksum over the addresses, the length, the protocol and the TCP header.
+    let mut sum = 20u32 + 6;
+    for w in out[8..60].chunks(2) {
+        sum += u32::from(u16::from_be_bytes([w[0], w[1]]));
+    }
+    while sum > 0xffff {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    out[56..58].copy_from_slice(&(!(sum as u16)).to_be_bytes());
+    Some(out)
 }
 
 /// Remove any ento exit policy-routing rules (called on clean shutdown AND at startup to clear leftovers).

@@ -25,6 +25,7 @@ pub(super) struct DnsRuntime {
     mode: DnsMode,
     domain: String,
     table: NameTable,
+    ipv6: bool,
     udp: Option<UdpSocket>,
     hosts_path: Option<PathBuf>,
     lock_path: Option<PathBuf>,
@@ -52,7 +53,7 @@ impl DnsRuntime {
     }
 
     fn refresh(&mut self, state: &State) {
-        self.table = NameTable::from_state(state, &self.domain);
+        self.table = name_table(state, &self.domain, self.ipv6);
         self.last_height = state.height;
         self.last_head = state.head;
         if self.mode == DnsMode::Hosts {
@@ -102,14 +103,20 @@ impl DnsRuntime {
     }
 }
 
+fn name_table(state: &State, domain: &str, ipv6: bool) -> NameTable {
+    let table = NameTable::from_state(state, domain);
+    if ipv6 { table } else { table.without_ipv6() }
+}
+
 pub(super) fn setup_dns(
     opts: DnsOptions,
     iface: &str,
     v4: Ipv4Addr,
+    ipv6: bool,
     state: &State,
 ) -> Result<DnsRuntime, String> {
     let domain = domain_for_net(&opts.net_label)?;
-    let table = NameTable::from_state(state, &domain);
+    let table = name_table(state, &domain, ipv6);
     let udp = UdpSocket::bind(SocketAddr::from((v4, 53))).and_then(|socket| {
         socket.set_nonblocking(true)?;
         Ok(socket)
@@ -149,6 +156,7 @@ pub(super) fn setup_dns(
         mode,
         domain,
         table,
+        ipv6,
         udp,
         hosts_path,
         lock_path,

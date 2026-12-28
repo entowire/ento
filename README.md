@@ -67,6 +67,10 @@ ento -d ./other join --name laptop 'ento://203.0.113.10:7777/...'
 ento -d ./other up
 ```
 
+ento gives its interface an IPv4 and an IPv6 address. If the system turns IPv6 off for new interfaces
+(`net.ipv6.conf.default.disable_ipv6`), ento turns it on for its own one only. If it is off for `all`, ento
+leaves it off and uses IPv4.
+
 Check the server with:
 
 ```sh

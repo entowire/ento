@@ -958,10 +958,10 @@ impl Daemon {
             }
         };
         println!(
-            "{} is up: {} {} (device #{}, height {}, {})",
+            "{} is up: {}{} (device #{}, height {}, {})",
             tun.name,
             v4,
-            v6,
+            if tun.has_ipv6() { format!(" {v6}") } else { String::new() },
             device_id,
             paxos.state.height,
             if is_node { "node" } else { "device" }
@@ -1025,7 +1025,7 @@ impl Daemon {
         let last_local_cands = gather_local_candidates(data_udp_port, None, &tun.name);
 
         let dns = match dns_opts {
-            Some(opts) => match setup_dns(opts, &tun.name, v4, &paxos.state) {
+            Some(opts) => match setup_dns(opts, &tun.name, v4, tun.has_ipv6(), &paxos.state) {
                 Ok(runtime) => Some(runtime),
                 Err(e) => {
                     eprintln!("DNS setup failed ({e}); continuing without names");
@@ -2105,7 +2105,7 @@ fn open_kernel_tun(
     // Warn if this network's IPv4 range overlaps any existing interface address or route
     warn_ipv4_overlap(net_v4, Some(&chosen_iface));
 
-    let tun = TunDevice::open(&chosen_iface).map_err(|e| {
+    let mut tun = TunDevice::open(&chosen_iface).map_err(|e| {
         if e.raw_os_error() == Some(libc::EBUSY) {
             format!(
                 "interface '{chosen_iface}' is already in use; pick another name with --iface NAME"
