@@ -1,0 +1,223 @@
+# ento
+
+A private WireGuard network that governs itself.
+
+## 1. What ento is
+Devices connect directly to each other over WireGuard, with post-quantum keys on top.
+There is no control server to trust: admins sign every change, a few of your own devices (the
+nodes) put the changes in order, and every device checks the signed ledger for itself.
+
+One static binary, `ento`, does all of it on Linux (amd64, arm64 and armv7), in userspace.
+The protocol is in [protocol/protocol.md](protocol/protocol.md), also at
+https://entowire.com/protocol. This is its reference implementation, in Rust.
+
+**Status: experimental.** It has been tested in labs and containers, not yet in daily use on many
+machines, and no one outside the project has audited it. There is no Android app yet.
+
+Versions before 0.40 (0.8 and earlier, in Go) are a different protocol. They are retired and share no
+format with this one; their source is in this repository's history, at the tag `v0.8.34`.
+
+Install it with `curl -fsSL https://entowire.com/dist/install.sh | sh`, or take a package or binary
+from `https://entowire.com/dist/VERSION/`, where `https://entowire.com/dist/latest.txt` names the
+newest version and `SHA256SUMS` lists every file.
+
+## 2. Quick start
+`up` needs root. It stays in the foreground.
+
+Run `init`, `up`, and `invite` on the server. Run `join` and `up` on the laptop.
+
+On the server:
+
+```sh
+ento -d ./net init --address 203.0.113.10:7777
+ento -d ./net up
+```
+
+In another terminal on the server:
+
+```sh
+ento -d ./net invite --key ./net/admin.key
+```
+
+On the laptop:
+
+```sh
+ento -d ./other join --name laptop 'ento://203.0.113.10:7777/...'
+ento -d ./other up
+```
+
+Check the server with:
+
+```sh
+ento -d ./net status
+```
+
+Afterwards, move `admin.key` and `recovery.key` off the server.
+
+## 3. Starting from a laptop
+Use a separate directory for the server's state. Keep the admin and recovery keys outside it.
+Never copy `admin.key` or `recovery.key` to the server.
+
+Do not pass `--tpm` to `init` here: TPM-sealed device keys are hardware-bound to the machine
+that seals them and cannot be moved to another host. Seal on the target server with
+`keys seal` after copying if it has a TPM, and use `--tpm` when joining the laptop itself.
+
+```sh
+# on the laptop
+ento -d ./vps init --address SERVER:7777 \
+  --admin-key ./secure/admin.key --recovery-key ./secure/recovery.key
+ento -d ./vps invite --key ./secure/admin.key --out first.prop
+ssh root@SERVER mkdir -p /var/lib/ento
+scp vps/chain.bin vps/identity.json root@SERVER:/var/lib/ento/
+scp first.prop root@SERVER:
+# on the server: start it, then in a second terminal print the invite
+ento up
+ento submit first.prop
+# on the laptop, as root
+ento join --name laptop 'ento://...'
+ento up
+```
+
+Delete `./vps` on the laptop once the server runs: one identity must never run in two places.
+If `admin.key` or `recovery.key` are in there, move them out first.
+
+## 4. Admin and recovery keys
+The key files are encrypted. Use `--passphrase-file FILE` or `ENTO_PASSPHRASE` for passphrase input.
+
+Keep admin keys off nodes. Keep at least two offline copies of the recovery key.
+
+For several admins, create a proposal with `--out`. Then sign and submit it:
+
+```sh
+ento admin keygen ./a2.key --role admin
+ento -d ./net admin add --key ./a1.key --threshold 2 --out change.prop ./a2.key
+ento sign --key ./a2.key change.prop
+ento -d ./net submit change.prop
+```
+
+FIDO2 uses its own PIN prompt. Never reuse another key's passphrase as its PIN.
+
+## 5. TPM
+Use `--tpm` with `init` or `join`. Use `keys seal` for existing device keys.
+
+```sh
+ento keys seal
+```
+
+`--tpm-pcrs` is optional. With PCR binding, a firmware update or changed boot settings can lock the device out.
+
+TPM protects keys if the state directory is copied or the disk is stolen.
+
+It does not protect keys from root on the running machine, or from physical bus tapping on a discrete TPM chip.
+
+If the TPM is cleared, the device must join again.
+
+## 6. FIDO2 keys
+Key creation tested on a Nitrokey 3 (firmware 2.0.0). Unlocking and signing in a separate run is not yet tested on real hardware.
+
+```sh
+ento fido2 check
+ento admin keygen test.key --fido2
+```
+
+`fido2 check` is read-only. A lost security key cannot be replaced from the file.
+
+Keep a second admin key.
+
+## 7. When nodes are lost
+Back up `chain.bin` regularly. Recommend three nodes when possible.
+
+After recovery, point the other devices at a current node:
+
+```sh
+ento node use HOST:PORT/WG_KEY_HEX
+```
+
+The recovery command can use an existing node or a new server:
+
+```sh
+ento -d /var/lib/ento-new recover --key RECOVERY.KEY \
+  --chain /backup/chain.bin --new-node NAME=HOST:PORT
+```
+
+## 8. Layer 2 between two sites
+On site A, use your existing LAN bridge as `br0`:
+
+```sh
+ip link add l2 type gretap local 100.111.0.1 remote 100.111.0.2 nopmtudisc ignore-df
+ip link set l2 mtu 1500
+ip link set l2 master br0    # br0 is your existing LAN bridge
+ip link set l2 up
+```
+
+On site B, swap `local` and `remote`.
+
+Both sites then share one LAN. Run only one DHCP server on that LAN.
+
+## 9. Next to Tailscale
+Tailscale can drop other traffic from `100.64.0.0/10`.
+
+The fix is on Tailscale's side. Use `--netfilter-mode=nodivert`, or its `disable-linux-cgnat-drop-rule` setting.
+
+Do not change ento's address range to work around Tailscale.
+
+## Device names
+Use `--name-as LABEL` with `up` to publish device names under `LABEL.internal`.
+Use `--hosts` to force `/etc/hosts` instead of `systemd-resolved`; it requires `--name-as`.
+
+```sh
+sudo ento -d ./net up --name-as home
+ping laptop.home.internal
+```
+
+## 10. Run as a system service
+The packages contain the units. Without a package, install the binary as `/usr/local/bin/ento`,
+copy the unit files and reload systemd:
+
+```sh
+sudo cp systemd/ento.service systemd/ento@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+```
+
+Enable and start the default network or a named instance:
+
+```sh
+sudo systemctl enable --now ento.service
+sudo systemctl enable --now 'ento@home.service'
+```
+
+For example, `/etc/default/ento` can contain:
+
+```sh
+ENTO_UP_ARGS="--name-as home"
+```
+
+The template reads `/etc/default/ento-%i`.
+
+The template uses `/var/lib/ento-%i`. Run `init` or `join` with `-d /var/lib/ento-NAME` first. The service is skipped until that directory contains `identity.json`.
+
+## 11. Containers
+`packaging/container/` has an image with only the static binary, and a `compose.yaml` that puts the
+services of a project on the network as one device. See the `README.md` there.
+
+## 12. Building and testing
+```sh
+cargo build --release                       # needs a C compiler and cmake
+cargo test
+check/build-static.sh OUT                   # static binary, in a container
+sudo unshare -nm --propagation private --pid --fork --kill-child bash check/smoke.sh "$PWD/OUT/ento"
+```
+
+`check/` has the lab tests: each script says at its top what it does. They use throwaway network
+namespaces or containers. `protocol/vectors/vectors.json` was written from the protocol's text alone
+by `check/make_vectors.py`, a second implementation of its encoding and ledger rules, so it also
+serves to test other implementations. `protocol/model/` has the TLA+ model of the ledger.
+
+`packaging/release.sh` builds a release and `packaging/publish.sh` publishes it.
+
+## 13. License
+Copyright 2026 Marius David.
+
+- **Implementation:** GNU General Public License, version 3 or later (`GPL-3.0-or-later`). See `LICENSE`; `NOTICES` has the licenses of the crates it contains.
+- **Protocol (`protocol/protocol.md`):** Creative Commons Attribution 4.0 International (`CC BY 4.0`).
+- **Test vectors and formal model:** `CC0 1.0` (public domain).

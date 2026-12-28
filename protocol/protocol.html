@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ento protocol, draft</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f4f4f2; --fg: #16181b; --muted: #6b6f76; --line: #d6d7d9;
+          --code: #e9e9e6; --link: #1f5fbf; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #0f1012; --fg: #ececea; --muted: #8d9198; --line: #2a2c30;
+          --code: #1a1c1f; --link: #7fb0ff; } }
+  * { box-sizing: border-box; }
+  html { scroll-padding-top: 1rem; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .layout { display: grid; grid-template-columns: 17rem minmax(0, 46rem); gap: 3rem;
+            justify-content: center; padding: 0 1.5rem; }
+  nav { position: sticky; top: 0; height: 100vh; overflow-y: auto; padding: 2rem 0;
+        font-size: 0.85rem; line-height: 1.35; }
+  nav a { display: block; color: var(--muted); text-decoration: none; padding: 0.2rem 0; }
+  nav a.h3 { padding-left: 1rem; font-size: 0.8rem; }
+  nav a:hover, nav a.on { color: var(--fg); }
+  nav a.on { font-weight: 600; }
+  main { padding: 2.5rem 0 6rem; }
+  h1 { font-size: 2.5rem; font-weight: 650; letter-spacing: -0.03em; line-height: 1.15; margin: 0 0 1.5rem; }
+  h2 { font-size: 1.6rem; font-weight: 650; letter-spacing: -0.02em; margin: 3.5rem 0 1rem;
+       padding-top: 1.5rem; border-top: 1px solid var(--line); }
+  h3 { font-size: 1.2rem; font-weight: 620; margin: 2.25rem 0 0.75rem; }
+  h4 { font-size: 1rem; font-weight: 620; margin: 1.75rem 0 0.5rem; }
+  h2 a.anchor, h3 a.anchor, h4 a.anchor { color: var(--line); text-decoration: none; margin-left: 0.4rem; visibility: hidden; }
+  h2:hover a.anchor, h3:hover a.anchor, h4:hover a.anchor { visibility: visible; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  code { font: 0.88em/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace; background: var(--code);
+         padding: 0.1em 0.3em; border-radius: 4px; }
+  pre { background: var(--code); padding: 1rem 1.1rem; border-radius: 8px; overflow-x: auto; }
+  pre code { background: none; padding: 0; font-size: 0.82rem; line-height: 1.5; }
+  table { border-collapse: collapse; margin: 1.25rem 0; font-size: 0.9rem; display: block; overflow-x: auto; }
+  th, td { text-align: left; vertical-align: top; padding: 0.45rem 0.8rem; border-bottom: 1px solid var(--line); }
+  th { font-weight: 620; border-bottom-width: 2px; }
+  blockquote { margin: 1.25rem 0; padding: 0.25rem 1rem; border-left: 3px solid var(--line); color: var(--muted); }
+  hr { border: 0; border-top: 1px solid var(--line); margin: 2.5rem 0; }
+  li { margin: 0.2rem 0; }
+  @media (max-width: 60rem) {
+    .layout { grid-template-columns: minmax(0, 1fr); gap: 0; }
+    nav { display: none; }
+  }
+  @media print {
+    nav { display: none; } .layout { display: block; } h2 { break-before: page; border: 0; }
+    pre, table { break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+<a class="h2" href="#s1">1. Primitives</a>
+<a class="h3" href="#s1.1">1.1 Encoding</a>
+<a class="h3" href="#s1.2">1.2 Hashes, signatures and keys</a>
+<a class="h2" href="#s2">2. Ledger</a>
+<a class="h3" href="#s2.1">2.1 Applying a block</a>
+<a class="h3" href="#s2.2">2.2 Choosing a block</a>
+<a class="h3" href="#s2.3">2.3 Freshness</a>
+<a class="h2" href="#s3">3. Joining</a>
+<a class="h2" href="#s4">4. Fabric</a>
+<a class="h3" href="#s4.1">4.1 Relayed paths</a>
+<a class="h2" href="#s5">5. Data</a>
+<a class="h2" href="#s6">6. Accepted limits</a>
+<a class="h2" href="#s7">7. Outside the protocol</a>
+</nav>
+<main>
+<h1>ento protocol, draft</h1>
+<p>Working draft. Admins sign, nodes order, devices verify. Peers' endpoints and sessions never enter the ledger.</p>
+<h2 id="s1">1. Primitives</h2>
+<ul>
+<li>Signature: ML-DSA-65 and Ed25519, both required. Hash: SHA-384. KEM: ML-KEM-768.</li>
+<li>Every implementation must accept exactly the same signatures, or devices split. Ed25519: refuse <code>S</code> not below the group order, and a public key that is not canonical or has small order; then recompute <code>R</code> without the cofactor, with the hash reduced modulo the group order, and compare its bytes.</li>
+<li>X25519 public keys of small order are refused, and so is one whose little-endian value is not below 2^255 - 19: a second spelling of a key would pass for a different key.</li>
+</ul>
+<h3 id="s1.1">1.1 Encoding</h3>
+<p>Every value has one encoding. A decoder refuses anything unknown, over a limit, out of order or left over.</p>
+<table>
+<thead>
+<tr>
+<th>type</th>
+<th>encoding</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>u8</code> <code>u16</code> <code>u32</code> <code>u64</code>, <code>i64</code></td>
+<td>big-endian; <code>i64</code> is two's complement, times are Unix seconds</td>
+</tr>
+<tr>
+<td><code>bool</code>, <code>option&lt;T&gt;</code></td>
+<td>one byte 0 or 1; an option's 1 is followed by the value</td>
+</tr>
+<tr>
+<td><code>fixed[N]</code>, <code>hash</code></td>
+<td>the bytes; a hash is <code>fixed[48]</code></td>
+</tr>
+<tr>
+<td><code>bytes</code>, <code>string</code></td>
+<td><code>u32</code> length, then the bytes; strings are UTF-8</td>
+</tr>
+<tr>
+<td><code>list&lt;T&gt;</code></td>
+<td><code>u32</code> count, at most 65536, then the items</td>
+</tr>
+<tr>
+<td><code>set&lt;T&gt;</code></td>
+<td>a list in strictly ascending order of its items' encodings</td>
+</tr>
+<tr>
+<td>variant</td>
+<td><code>u8</code> tag, then the fields</td>
+</tr>
+<tr>
+<td>struct</td>
+<td>its fields in the order written</td>
+</tr>
+</tbody>
+</table>
+<pre><code>PublicKey = { mldsa: fixed[1952], ed25519: fixed[32] }
+Signature = { mldsa: fixed[3309], ed25519: fixed[64] }
+label     = string, 1 to 63 of a-z 0-9 -, not starting or ending with -
+host:port = 1 IPv4{fixed[4], port: u16} | 2 IPv6{fixed[16], port: u16} | 3 Name{string, port: u16}
+IpPort    = 1 IPv4 | 2 IPv6, as in host:port
+prefix    = 4 {fixed[4], length: u8} | 6 {fixed[16], length: u8}      ; host bits are zero, length &lt;= 32 or 128
+prefix4   = a prefix with tag 4
+Ports     = 1 All | 2 Tcp{low: u16, high: u16} | 3 Udp{low: u16, high: u16} | 4 Icmp
+Selector  = 1 Any | 2 Device | 3 Tag | 4 Prefix | 5 Internet
+RecordId  = 1 Root | 2 Policy | 3 Grant | 4 Device
+Change    = 1 Put | 2 Delete | 3 Recover
+</code></pre>
+<p>A Name is labels joined by <code>.</code>, at most 253 bytes, and its last label is not all digits. Ports are not 0, and <code>low &lt;= high</code>. The record in a <code>Put</code> has the type its <code>id</code> names, with no tag of its own. An entry is at most 1 MiB, with 1 to 64 changes.</p>
+<h3 id="s1.2">1.2 Hashes, signatures and keys</h3>
+<p><code>H(label, x) = SHA-384(&quot;ento &quot; || label || 0x00 || encode(x))</code></p>
+<table>
+<thead>
+<tr>
+<th>label</th>
+<th>of</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>key</code></td>
+<td>a PublicKey: the &quot;key hash&quot;</td>
+</tr>
+<tr>
+<td><code>record</code></td>
+<td>a RecordId followed by its record: what <code>was</code> holds</td>
+</tr>
+<tr>
+<td><code>body</code></td>
+<td>an EntryBody: the entry's id. Genesis's is <code>network</code></td>
+</tr>
+<tr>
+<td><code>entry</code></td>
+<td>a whole Entry: what a header holds</td>
+</tr>
+<tr>
+<td><code>block</code></td>
+<td>a Header: the block's id</td>
+</tr>
+</tbody>
+</table>
+<p>A signature with purpose <code>P</code> over a value <code>x</code> signs, with both algorithms, the message <code>&quot;ento sign &quot; || P || 0x00 || H(P, x)</code>. ML-DSA-65 is the pure form, with context <code>ento</code>.</p>
+<table>
+<thead>
+<tr>
+<th>purpose</th>
+<th>value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>body</code></td>
+<td>the EntryBody</td>
+</tr>
+<tr>
+<td><code>vote</code></td>
+<td><code>{ network, height: u64, ballot, block: hash, node: u32 }</code></td>
+</tr>
+<tr>
+<td><code>auth</code></td>
+<td>the AuthBody</td>
+</tr>
+<tr>
+<td><code>offer</code>, <code>reply</code>, <code>punch</code></td>
+<td>the message's fields before <code>sig</code>, without its tag</td>
+</tr>
+</tbody>
+</table>
+<p><code>KeyReply.offer</code> is <code>H(&quot;offer&quot;, ...)</code> of the offer it answers. From the ML-KEM secret <code>ss</code>:</p>
+<pre><code>psk = HKDF-SHA-384(salt = network, ikm = ss,
+                   info = &quot;ento psk&quot; || 0x00 || H(&quot;offer&quot;, ...) || H(&quot;reply&quot;, ...), 32 bytes)
+</code></pre>
+<p>A hybrid signing key derived from a seed <code>z</code> (for invites or test vectors) uses <code>HKDF-SHA-384(salt = empty, ikm = z, info = &quot;ento mldsa&quot;, 32 bytes)</code> for ML-DSA-65 (the seed of FIPS 204 key generation) and <code>info = &quot;ento ed25519&quot;</code> (32 bytes) for Ed25519.</p>
+<h2 id="s2">2. Ledger</h2>
+<pre><code>Root   { protocol: u16, admins: set&lt;PublicKey&gt;, threshold: u8,
+         nodes: set&lt;{device: u32, address: host:port}&gt;,   ; 1 to 7
+         recovery: PublicKey, ipv4: prefix4, max_stale: u32,
+         relays: set&lt;host:port&gt; }                   ; 0 to 8 blind relays, TCP (4.1)
+Grant  { key: PublicKey, wireguard: fixed[32], pin: fixed[32],              ; 3
+         tags: set&lt;label&gt;, expires: i64 }
+Device { key: PublicKey, wireguard: fixed[32], name: label, tags: set&lt;label&gt;,
+         routes: set&lt;prefix&gt; }
+Policy { rules: set&lt;{from: set&lt;Selector&gt;, to: set&lt;Selector&gt;, ports: set&lt;Ports&gt;}&gt; }
+Selector = Any | Device{u32} | Tag{label} | Prefix{prefix} | Internet
+
+RecordId = Root | Policy | Grant{key hash} | Device{u32}
+Change   = Put{id: RecordId, was: option&lt;hash&gt;, record}
+         | Delete{id: RecordId, was: hash}
+         | Recover{after: hash, root: Root}
+EntryBody { network, time: i64, expires: i64, changes: list&lt;Change&gt; }
+Entry  { body: EntryBody, signatures: list&lt;{key hash, Signature}&gt; }
+Header { height: u64, prev: hash, time: i64, entry: hash }     ; hash of the whole Entry
+Block  { header: Header, entry: Entry }
+Certificate { ballot, votes: list&lt;{node, Signature}&gt; }         ; majority of Root.nodes, ascending
+State  { network, root, root_block: hash, grants: map&lt;hash, Grant&gt;, devices: map&lt;u32, Device&gt;,
+         policy, next_device: u32, recent: map&lt;hash, i64&gt;, height: u64, head: hash, time: i64 }    ; kept by each device, never sent.
+         ; root_block is the id of the last block that set Root
+</code></pre>
+<ul>
+<li><strong>No lost edits.</strong> <code>was</code> is the hash of the record the signer saw. If it differs, the entry is refused.</li>
+<li><strong>No replays.</strong> <code>recent</code> holds the id (hash of the body) of each entry until it expires.</li>
+<li><strong>Authority.</strong> At least the admin threshold of the current Root signs every entry, and so does every key it introduces. Nobody else may sign. The exceptions:
+<ul>
+<li>joining: one entry with <code>Put(Device)</code> and then <code>Delete(Grant)</code>, signed by the Grant key and the new device key and no other. The Put has no <code>was</code>, the Delete names that same Grant, and the entry holds nothing else. Tags equal the Grant's; no routes;</li>
+<li><code>Recover</code>, signed by the recovery key and every key the entry introduces, and no other. Besides genesis, the recovery key can sign nothing else. Only a <code>Recover</code> can change <code>Root.recovery</code>, so stolen admin keys cannot lock the owner out.</li>
+</ul>
+</li>
+<li><strong>Keys never change.</strong> A <code>Put</code> on a device keeps its <code>key</code> and <code>wireguard</code>. For new keys, join again and delete the old device; for a node, list both until the devices have caught up.</li>
+<li><strong>Removing an admin</strong>, by <code>Put(Root)</code> or <code>Recover</code>, drops every Grant open at that change, so none is left behind as a way back in. The tool should also list the devices enrolled lately.</li>
+<li><strong>Addresses.</strong> Device numbers are never reused. IPv4 is the prefix plus the number; IPv6 is <code>fd</code>, the first 5 bytes of SHA-384(&quot;ento ula&quot; || network), 16 zero bits, then the number as 64 bits.</li>
+<li><strong>Order.</strong> Single-decree Paxos per height (2.2).</li>
+<li><strong>Recover.</strong> Last in its entry, no votes. Only <code>Put(Device{0})</code> for nodes its Root lists may come before it, without tags or routes. Its block follows <code>after</code>; its time is the later of now and one second past that block. It undoes whatever the old branch did after <code>after</code>, removals too, so start from the newest copy.</li>
+<li><strong>Two branches.</strong> If only one has a <code>Recover</code> after their last common block, it wins. Otherwise it is a fork, and devices stop and say so.</li>
+<li><strong>Nothing is dropped.</strong> Every device keeps the whole ledger. A change takes about 20 KB with 3 nodes.</li>
+</ul>
+<h3 id="s2.1">2.1 Applying a block</h3>
+<p>Every device checks a block against the state before it, in this order. The first failure refuses the block and leaves the state as it was. These steps never read the local clock: only voting (2.2) and freshness (2.3) do.</p>
+<ol>
+<li><strong>Frame.</strong> The height is one more and <code>prev</code> is the head. <code>entry</code> is the hash of the whole entry. The header's time is later than the last block's, and lies within the entry's <code>time</code> and <code>expires</code>, both included, which are at most 24 h apart (computed without overflow). For genesis and <code>Recover</code> it equals the entry's <code>time</code>. <code>network</code> matches. The entry id is not in <code>recent</code>.</li>
+<li><strong>Expiry.</strong> Drop the Grants and <code>recent</code> ids whose <code>expires</code> is below the header's time.</li>
+<li><strong>Signatures.</strong> All verify, in strictly ascending order of key hash, so no key signs twice. A signer whose key is neither held nor introduced refuses the entry. Who holds a key is read from the state before the entry. A key the entry introduces proves possession only, and gives no authority. Introduced keys are a Device's or Grant's <code>key</code> and a Root's <code>admins</code> and <code>recovery</code> that nobody held.</li>
+<li><strong>Authority</strong>, as above.</li>
+<li><strong>Changes</strong>, in order. Each <code>was</code> must match, and <code>Put</code> without <code>was</code> needs a free id. A new device is put as <code>Device{0}</code> and gets the number <code>next_device</code>, which starts at 1 and then rises by one, so two joiners never collide. Its record is hashed under that number from then on. Only Grants and Devices can be deleted. A Grant's id is its key's hash. An entry changes each record at most once, one it just created included. The entry's id then joins <code>recent</code>.</li>
+<li><strong>Integrity</strong> of the result:
+<ul>
+<li><code>threshold</code> is from 1 to the number of admins, there are 1 to 7 nodes and at most 8 relays, and <code>max_stale</code> is from 600 to 2592000 s;</li>
+<li><code>protocol</code> is 1 (as is <code>AuthBody.version</code>), and <code>ipv4</code> is /8 to /30 and in no range a route may not be in;</li>
+<li>a new Root's <code>ipv4</code> is unchanged, its <code>protocol</code> is not lower, and only a <code>Recover</code> changes its <code>recovery</code>;</li>
+<li>each node is a device, and none is listed twice;</li>
+<li>no signing key has two holders, and no two devices share a name. Devices and Grants all have different WireGuard keys;</li>
+<li>a route that is not a default route overlaps no such route of another device, and none of the network's own addresses. Any number of devices may have the default routes;</li>
+<li>a route is a default route, or at least /8 (IPv4) or /16 (IPv6) and outside 0.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 224.0.0.0/3, ::/80, fe80::/10 and ff00::/8. Private ranges are allowed: they are what routes are for;</li>
+<li>no rule has an empty set, or <code>Internet</code> in <code>from</code>. Tags and prefixes in rules may match nothing;</li>
+<li>every device a rule names exists, and every number is at most 2^(32 - length) - 2 for the length of <code>ipv4</code>.</li>
+</ul>
+</li>
+</ol>
+<p>Genesis is block 0: one entry holding one Root, one Policy and the first devices (each <code>Device{0}</code>) and nothing else, signed by every key in it. Its <code>expires</code> may be later than its time. Its <code>network</code> and <code>prev</code> are zeros. It needs no certificate.</p>
+<h3 id="s2.2">2.2 Choosing a block</h3>
+<p>The nodes in the Root of the state at <code>h - 1</code> decide height <code>h</code>. A majority is more than half of them. A <code>Recover</code> block is not voted on.</p>
+<p>A certificate is good when its votes are in strictly ascending order of node, every voter is one of those nodes, they are a majority, and every vote verifies for this block with its device's key. The ballot's round is at least 1 and its node is one of those nodes. One bad vote refuses the whole certificate, even beside a good majority. Nodes that a block adds cannot vote for it; nodes it removes can. A certificate on genesis or <code>Recover</code> is refused.</p>
+<pre><code>Ballot   { round: u32, node: u32 }                 ; ordered by round, then node
+Prepare  { height, prev: hash, ballot }            ; prev is the sender's head
+Promise  { height, ballot, accepted: option&lt;{ballot, block}&gt; }
+Accept   { ballot, block, fresh: bool }
+Vote     { ballot, signature }                     ; over network, height, ballot, block id, node
+Nack     { height, promised: ballot }
+Commit   { block, cert: option&lt;Certificate&gt; }     ; none for Recover
+</code></pre>
+<ul>
+<li><strong>Acceptor.</strong> Keeps the highest ballot promised and the last block accepted for the height above its head, together with that head's id, on disk before it replies. A record made under another head counts as empty, so nothing is carried over from an old branch, not even after a crash. It answers only a sender whose own number is the ballot's <code>node</code>, with a round of at least 1. It promises only higher ballots, and votes only at or above its promise, for a block that applies. It answers <code>Behind</code> or <code>Committed</code> for other heights. If <code>prev</code> is not its head at the right height, the two are on different branches: it does not promise, and both compare branches (2.3).</li>
+<li><strong>Proposer.</strong> Writes a new round to disk, sends <code>Prepare</code>, and waits for a majority. If any promise holds a block that follows its head, it proposes the one with the highest ballot, unchanged. Otherwise it builds one from a submitted entry and sets <code>fresh</code>; its time is the latest of the node's clock, the entry's <code>time</code> and one second past the last block. It sends one <code>Accept</code> per ballot, even across restarts. On <code>Nack</code> it backs off for a random, growing time.</li>
+<li><strong>Clock.</strong> A block may be at most 300 s ahead of the acceptor's clock. A <code>fresh</code> one may also be at most 300 s behind. An older block can always be finished.</li>
+<li><strong>Recover.</strong> It never comes by <code>Submit</code>. The operator gives it to one node of the new Root, on that machine, with a ledger copy that reaches <code>after</code>. That node refuses a time more than 300 s ahead of its clock, builds the one possible block, applies it, and sends it with <code>Commit</code> to the nodes it can reach. The others get it by <code>Sync</code>.</li>
+<li><strong>Unfinished heights.</strong> A node that has held an accepted block for 10 s proposes it.</li>
+<li><strong>A wiped node</strong> never returns under its old number.</li>
+</ul>
+<h3 id="s2.3">2.3 Freshness</h3>
+<p>A device is current as of the moment it asked, once a majority of nodes has replied with a height no greater than its own, and a <code>head</code> that is its own block at that height. A node with nothing newer to send but an accepted, uncommitted block replies <code>Busy</code>, which does not count. A node counts itself by the same rules. A device normally talks to one node, so it asks the others too, at least every third of <code>max_stale</code>.</p>
+<p>When <code>max_stale</code> has passed since it was last current, the device drops application traffic. The time is on disk. A clock that reads earlier than it also means stale. Once a majority answers again, the new time replaces the old one, even if it is earlier. The fabric keeps working, so the device can catch up.</p>
+<p>So once a block is chosen, every device either applies it within <code>max_stale</code> or stops. This is the revocation deadline. It holds while nodes are honest.</p>
+<p><strong>Changing branch.</strong> If a peer's <code>head</code> or next block does not fit a device's own chain, the device syncs from 0 and compares the two (2). If the other wins, it swaps its state in one write to disk and closes its tunnels. A device the winning branch does not hold must join again.</p>
+<p>A device or node that was away while every node was replaced is given the address and WireGuard key of a current node by hand. It may not know that node's number or key yet, so it checks the node's <code>Auth</code> after <code>Sync</code>, as a joiner does (4). That needs no trust, because it checks each block itself.</p>
+<h2 id="s3">3. Joining</h2>
+<p>The invite holds a 16-byte random seed and a node's address and WireGuard key. The seed gives the Grant key and the X25519 private key <code>HKDF-SHA-384(salt = empty, ikm = seed, info = &quot;ento join wireguard&quot;, 32)</code>, whose public half (RFC 7748, clamped) is <code>Grant.wireguard</code>. Each invite works once. An invite works only through the node it names. When a node is removed, the admin's tool lists the open Grants, so that the admin can delete those made for it and send new invites.</p>
+<p>With that key the joiner opens a control tunnel (4), learns <code>network</code> from the node's <code>Auth</code>, and checks every block from genesis on. It checks that the answering node is in the resulting Root with the invite's WireGuard key, and that its Grant is there with the right <code>pin</code>. Then it writes its new device keys to disk and submits its entry, with <code>Synced.time</code> as its <code>time</code>. If the answer is lost, it tries again with the same keys, never new ones: the device's WireGuard key works if the entry went through, otherwise the invite's does.</p>
+<p><strong>The pin</strong> proves the ledger is the one the admin meant, without making the invite longer. The admin's tool, which made the seed, puts it in the Grant: <code>HMAC-SHA-384(HKDF-SHA-384(salt = empty, ikm = seed, info = &quot;ento join pin&quot;, 32), root_block)[:32]</code>, with the state's <code>root_block</code> at that time. The joiner accepts it if it fits any Root block in the chain it checked. A node never sees the seed, so it cannot make a pin for a ledger of its own, nor for a branch from before that Root. Other devices cannot check a pin, and ignore it.</p>
+<p>It is written <code>ento://HOST:PORT/</code> and then, in lower-case base32 (RFC 4648) without padding, the seed and the node's WireGuard key (48 bytes, 77 characters). <code>PORT</code> is UDP. For joiners on a network that blocks UDP, <code>?relay=HOST:PORT</code> (TCP) may follow, with up to 7 more as <code>&amp;relay=</code>.</p>
+<h2 id="s4">4. Fabric</h2>
+<p><strong>Control tunnel.</strong> No member opens a TCP port to the outside. A node has one UDP port, its <code>address</code> in Root, where WireGuard listens. Other devices need no reachable port. The fabric runs only inside that tunnel. It is separate from the data tunnels (5) and has its own port, but uses the same <code>Device.wireguard</code> keys.</p>
+<ul>
+<li>A node accepts the keys of all devices, and <code>Grant.wireguard</code> of every Grant that has not expired. Anyone else gets no answer. It drops a removed key at once, and one of a Grant used up by a join after 10 s, so that the joiner still hears its number.</li>
+<li>Inside, a device is <code>fd00:0:0:1::number</code> and a joiner <code>fd00:0:0:2:</code> and the first 8 bytes of the Grant's id. Each key may use only its own address. A joiner, or a device given a node by hand, does not know the node's number, so every node also answers at <code>fd00:0:0:3::</code>. The fabric is on TCP port 1. Nothing else is reachable, and nothing is routed or forwarded.</li>
+<li>The tunnel ends inside the program, not in a system interface, so no other program or user on the machine can reach the port either.</li>
+<li>Each end asks for TCP segments of at most 1140 bytes, so everything here fits a path with an MTU of 1280.</li>
+<li>It has no preshared key: TLS inside brings the post-quantum exchange, and <code>Auth</code> the identity.</li>
+<li>One program per device holds the tunnel. Commands on that machine go through it, since two tunnels with one key would keep taking the session from each other.</li>
+</ul>
+<p>Inside it: TLS 1.3 over TCP, no 0-RTT, throwaway certificates. The only key exchange is X25519MLKEM768. Tunnel secrets never depend on this channel, but without it a recording could one day show the ledger and who talks to whom. Frames are <code>len: u32 || type: u16 || payload</code>, where <code>len</code> counts type and payload and is at most 4 MiB. The first frame each way is <code>Auth</code>, signing <code>binding = TLS-Exporter(&quot;ento auth&quot;, empty, 32)</code>.</p>
+<pre><code>AuthBody  { version: u16, network: hash, device: u32,             ; a joiner has device 0,
+            grant: option&lt;PublicKey&gt;, binding: fixed[32] }        ; a grant, and zeros for network
+Auth      { body: AuthBody, sig: Signature }                      ; 0x08
+
+CertifiedBlock { block: Block, cert: option&lt;Certificate&gt; }        ; none for genesis/Recover
+Ok        { req: u32 }                                            ; 0x00
+Error     { req: u32, code: u16, msg: string }                    ; 0xFF
+Sync      { req: u32, from: u64, wait: u16 }                      ; 0x01  first height wanted; seconds to wait for it
+Synced    { req: u32, height: u64, head: hash, time: i64,         ; 0x02  time is the node's clock
+            blocks: list&lt;CertifiedBlock&gt; }                        ; as many as fit
+Submit    { req: u32, entry: Entry }                              ; 0x03
+Submitted { req: u32, height: u64, block: hash, cert: Certificate } ; 0x04
+Send      { req: u32, to: u32, from: u32, payload: bytes }        ; 0x05  ; &lt;= 16 KiB
+Deliver   { from: u32, payload: bytes }                           ; 0x06
+Relay     { peer: u32, packet: bytes }                            ; 0x07  ; &lt;= 1500 B
+</code></pre>
+<p>(Paxos frames use <code>0x10</code>-<code>0x15</code>: <code>Prepare</code>, <code>Promise</code>, <code>Accept</code>, <code>Vote</code>, <code>Nack</code>, <code>Commit</code>.)</p>
+<p>Error codes: <code>Malformed</code> (1), <code>Unauthorized</code> (2), <code>Invalid</code> (3), <code>Expired</code> (4), <code>NotNode</code> (5, from a device no longer in Root), <code>Offline</code> (6), <code>Busy</code> (7), <code>Behind</code> (8), <code>Committed</code> (9). In answer to a Paxos frame, <code>req</code> is 0.</p>
+<ul>
+<li><strong>Roles.</strong> A device that Root lists is a node. Nodes run Paxos over the sessions between them, and answer <code>Sync</code> for stale devices too. A joiner signs with its Grant key, and may only call <code>Sync</code> and <code>Submit</code>.</li>
+<li><strong>Checking <code>Auth</code>.</strong> The key is the one the state holds for <code>device</code>. The side that dialled also checks that <code>device</code> is the one it meant to reach, so its own <code>Auth</code> sent back to it is refused. A joiner sends <code>network</code> as zeros, learns <code>network</code> from the node's <code>Auth</code>, and after <code>Sync</code> verifies the node's <code>Auth</code> against the resulting Root and checks that the node's <code>Device.wireguard</code> matches the invite. A device given a node by hand (2.3) does the same, with the key it was given, but sends its own <code>network</code>, which must match. When a block removes a device, nodes close its sessions.</li>
+<li><strong>Routing <code>Send</code>.</strong> Clients send <code>from = 0</code>; the receiving node fills <code>from</code>. If <code>to</code> is not connected locally, the node forwards <code>Send</code> once (with <code>from != 0</code>, never re-forwarded) to the other nodes (at most 6) and caches which node delivered it, or replies <code>Offline</code>.</li>
+<li><strong>End-to-end <code>Send.payload</code></strong> (tagged <code>u8</code>):<pre><code>1 KeyOffer { network: hash, from: u32, to: u32, gen: u64,
+             via: Via, kem: fixed[1184], sig: Signature }
+2 KeyReply { network: hash, offer: hash,
+             via: Via, ct: fixed[1088], sig: Signature }
+3 Punch    { network: hash, from: u32, to: u32, time: i64,
+             via: Via, token: fixed[16],
+             candidates: list&lt;IpPort&gt;, sig: Signature }         ; &lt;= 8
+</code></pre>
+A <code>Punch</code> counts only if its <code>time</code> is within 300 s of now and later than the last one from that peer.</li>
+<li><strong>A dead node</strong> sends no reset, it goes silent. A device asks <code>Sync</code> with <code>wait</code> of at most 10 s (typically 2 s) and changes to another node when no frame arrives within <code>wait</code> plus a short margin (at least 1.5 s, scaled to the link's round-trip time).</li>
+</ul>
+<h3 id="s4.1">4.1 Relayed paths</h3>
+<p><code>Via = { node: u32, blind: option&lt;host:port&gt; }</code>: the node a device is connected to, and the blind relay it is attached to, if any. A device names its own in <code>KeyOffer</code>, <code>KeyReply</code> and <code>Punch</code>, and sends a fresh <code>Punch</code> when it changes. A <code>Via</code> that names anything not in Root is ignored, so no device can make others connect to an address of its choice.</p>
+<p>Two devices with no direct path use one relay for both directions:</p>
+<ol>
+<li>If either is attached to a blind relay, that one. If both are, to different ones, the higher-numbered device's.</li>
+<li>Otherwise, or if one of them cannot reach it, the node of the higher-numbered device, with <code>Relay</code> frames inside the control tunnel. This needs no extra setup and no new port.</li>
+</ol>
+<p>Whoever is not there yet opens a session. Each answers the way the last valid packet came, as WireGuard does anyway. A node passes <code>Relay</code> to any session of that device, but <code>Deliver</code> only to the one with a waiting <code>Sync</code>, so a session opened just to relay takes nothing over.</p>
+<p><strong>Blind relays are third parties, not members.</strong> They may have an open TCP port. They have no Device, no key in the ledger and no copy of it, and answer no <code>Sync</code>, <code>Submit</code> or <code>Send</code>. They forward whole WireGuard packets of both kinds of tunnel, so a device that has only TCP can still join, follow the ledger and reach its peers.</p>
+<pre><code>Hello   { version: u16, challenge: fixed[32] }                    ; 0x30  relay: 1, a fresh X25519 key
+Attach  { key: fixed[32], mac: fixed[32] }                        ; 0x31  client
+Packet  { tunnel: u8, peer: fixed[32], packet: bytes }            ; 0x32  1 control, 2 data; &lt;= 1500 B
+</code></pre>
+<ul>
+<li>TLS 1.3 over TCP with X25519MLKEM768, framed as above. The certificate proves nothing and is not checked: whoever sits in between can do no more than the relay itself. Each end asks for TCP segments of at most 1200 bytes, since the first TLS message already fills more than one packet.</li>
+<li><code>key</code> is the client's <code>wireguard</code> key, or the joiner's. <code>mac = HMAC-SHA-384(X25519(key, challenge), &quot;ento relay&quot; || 0x00 || key || challenge || TLS-Exporter(&quot;ento relay&quot;, empty, 32))[:32]</code> shows that it holds the private half. Each side first checks the other's public key as in 1. The exporter stops one relay from using the answer at another. On a bad <code>mac</code> the relay closes the connection.</li>
+<li><code>peer</code> is the receiver on the way in and the sender on the way out. The relay fills in the sender. Packets for a key that is not attached are dropped. A new <code>Attach</code> replaces the old one.</li>
+<li>A <code>Packet</code> to one's own key comes straight back. An empty one never goes to WireGuard. A client sends an empty one right after <code>Attach</code>, and names the relay in its <code>Via</code> only once it returns. It sends another whenever it has received nothing for 10 s, which also keeps NATs open. After 16 s without a frame it attaches again, or elsewhere. A relay drops a client that has sent nothing for 60 s.</li>
+<li>Nodes attach to every relay in Root, by dialling out. Two nodes that cannot reach each other by UDP use one for their control tunnel, so voting goes on as usual. Other devices attach to one, and only when they need it.</li>
+<li>A relay can drop, delay, repeat and inject packets, and see addresses, sizes, times and which WireGuard keys talk. WireGuard rejects what is repeated or forged. If the relay swaps the <code>tunnel</code> of a handshake, it fails, no worse than dropping it. Limits and who may use it are the operator's matter.</li>
+</ul>
+<p><strong>Direct paths.</strong> Sent from WireGuard's own UDP port. First bytes <code>0xE7</code>/<code>0xE8</code> never collide with WireGuard (<code>0x01</code>-<code>0x04</code>).</p>
+<pre><code>Probe: 0xE7 || tag: fixed[8] || nonce: fixed[12] || pad: zeros || mac: fixed[16] ; 37..1312 B
+Pong:  0xE8 || tag: fixed[8] || nonce: fixed[12] || af: u8                       ; 4 or 6
+            || ip: fixed[4|16] || port: u16 || pad: zeros || mac: fixed[16]      ; 44/56..1312 B
+</code></pre>
+<p><code>mac = HMAC-SHA-384(key, dir || all_preceding_bytes)[:16]</code>, where <code>dir</code> is one byte. Anything with an unknown <code>tag</code>, non-zero <code>pad</code> or bad <code>mac</code> is silently dropped. The <code>nonce</code> is random, and a <code>Pong</code> repeats the one it answers. Address-query probes are unpadded (37 B); peer-to-peer hole-punch <code>Probe</code> and <code>Pong</code> are zero-padded to 1312 B (the UDP payload of a full 1280-byte WireGuard packet, sent with DF=1) so paths that drop full-size packets stay relayed.</p>
+<ul>
+<li><strong>Address query (device to the node's one UDP port, beside WireGuard):</strong> <code>tag</code> (8 B) and <code>key</code> (32 B) derive from the fabric: <code>TLS-Exporter(&quot;ento reflex&quot;, network, 40)</code>, with <code>dir = 0</code> on <code>Probe</code> and <code>1</code> on <code>Pong</code>. The node replies <code>Pong</code> with the device's observed external <code>ip:port</code>.</li>
+<li><strong>Hole punch (peer to peer UDP):</strong> after both swap <code>Punch</code>, <code>HKDF-SHA-384(salt = network, ikm = token_low || token_high, info = &quot;ento punch&quot;, 40 bytes)</code> gives <code>tag</code> then <code>key</code> (<code>token_low</code> is the lower-numbered device's token), with <code>dir = 0</code> when sent by the lower-numbered device and <code>1</code> by the higher. A valid <code>Pong</code> confirms a bidirectional direct path on WireGuard's port; both ends move WireGuard from the relay to that <code>ip:port</code>. Otherwise they stay relayed.</li>
+</ul>
+<h2 id="s5">5. Data</h2>
+<ul>
+<li>Stock WireGuard, MTU 1280, MSS clamping on routers and exits.</li>
+<li>Default deny, enforced at the receiver. An exit is a device with a default route. Each device chooses for itself whether to use one, and accepts only replies from addresses behind its default route.</li>
+<li><code>Any</code>, <code>Device</code> and <code>Tag</code> match devices' own addresses. <code>Prefix</code> matches those too, and the routes devices have now, except default routes.</li>
+<li><code>Internet</code> is every address except: the network's own; every route that is not a default route; what the exit reaches other than by its default route; and 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3, ::/128, ::1/128, ::ffff:0:0/96, 64:ff9b:1::/48, fc00::/7, fe80::/10 and ff00::/8.</li>
+<li><strong>Who has a tunnel.</strong> Two devices are peers only if a rule could pass traffic between them, their routes included, or lets one use the other as an exit. Being a node needs no data tunnel, only control tunnels (4). Only peers agree preshared keys.</li>
+<li><strong>Revocation.</strong> On each block a device first removes peers that are gone, then drops tracked flows the rules no longer allow, then adds what is new.</li>
+</ul>
+<p><strong>Preshared keys</strong></p>
+<ol>
+<li>A new peer gets a random local key, so no handshake can complete. Preshared keys live in memory only; only <code>last_gen</code> is stored on disk, one for each peer's signing key, not its number: after a change of branch a number can belong to another device.</li>
+<li>The initiator sends a signed <code>KeyOffer{gen, kem key}</code> with <code>gen</code> the higher of now and one more than any it has sent or stored for that peer. The responder accepts it only if <code>gen &gt; last_gen</code> and <code>|gen - now| &lt;= 300 s</code>.</li>
+<li>The responder stores <code>gen</code>, installs the new key, discards the KEM secret, then replies.</li>
+<li>The initiator checks the reply against its current offer, stores <code>gen</code>, installs the key.</li>
+<li>No reply in 5 s: offer again with a higher <code>gen</code>. While its own offer is out, the lower device number ignores the peer's offer, and the higher drops its own. A lost reply is repaired this way: the old session carries traffic meanwhile.</li>
+<li>After a restart, every peer starts again from step 1.</li>
+<li>Only the lower device number initiates scheduled rotations, and rotation never forces a handshake. With no working session (bringup, reboot, or stalled handshake), either end offers and triggers a handshake on install.</li>
+</ol>
+<h2 id="s6">6. Accepted limits</h2>
+<ul>
+<li>Nodes need one UDP port reachable from outside. It stays silent to anyone without a known key.</li>
+<li>Someone who holds an invite's seed and also controls a node could show its joiner a fake network.</li>
+<li>Where UDP is blocked, a device is cut off unless Root lists a blind relay. That relay learns who talks to whom.</li>
+<li>Control tunnel handshakes are not post-quantum. A recording could later show which device key spoke to which node, but not what was said.</li>
+<li>If the fabric fails between steps 3 and 4, the pair can go down until it returns.</li>
+<li>A device that lost its stored <code>gen</code> may wait up to 300 s.</li>
+<li>Moving to a direct path may lose a few packets.</li>
+<li>Idle phones cannot be reached without a push service.</li>
+<li>A lying node majority can stall or fork the network, and hide recent blocks from a joiner. It cannot forge an entry.</li>
+<li>With a threshold of 1, one rogue admin can do anything until removed.</li>
+<li>Whoever has the recovery key can take over the network, and if it is lost there is no way to set a new one. The network runs on, but cannot be recovered. Keep two offline copies.</li>
+<li>After a fork that stops devices, such as two operators recovering from different points, the devices on the abandoned branch must join again.</li>
+<li>The ledger only grows, by about 20 MB per 1000 changes, and a new device downloads all of it.</li>
+</ul>
+<h2 id="s7">7. Outside the protocol</h2>
+<ul>
+<li>Built on top, with no change to it: single sign-on (a service that makes invites), DNS (names are in the ledger), and plain WireGuard peers (behind a device that has their route).</li>
+<li>Left out on purpose: dropping old blocks, replacing keys in place, QUIC.</li>
+</ul>
+
+</main>
+</div>
+<script>
+  // A pilcrow beside each heading, and the contents follow the reading position.
+  for (const h of document.querySelectorAll("h2[id], h3[id], h4[id]")) {
+    const a = document.createElement("a"); a.className = "anchor"; a.href = "#" + h.id; a.textContent = "\u00b6";
+    h.append(a);
+  }
+  const links = new Map([...document.querySelectorAll("nav a")].map(a => [a.hash.slice(1), a]));
+  let current;
+  const watch = new IntersectionObserver(entries => {
+    for (const e of entries) if (e.isIntersecting && links.has(e.target.id)) {
+      current?.classList.remove("on"); current = links.get(e.target.id); current.classList.add("on");
+      current.scrollIntoView({block: "nearest"});
+    }
+  }, {rootMargin: "0px 0px -80% 0px"});
+  document.querySelectorAll("h2[id], h3[id]").forEach(h => watch.observe(h));
+</script>
+</body>
+</html>

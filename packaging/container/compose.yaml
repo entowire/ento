@@ -1,0 +1,31 @@
+# Puts the services of this project on an ento network as one device.
+# Before the first `docker compose up -d`, join once:
+#   docker compose run --rm ento join --name my-project 'ento://...'
+services:
+  # Holds the network namespace, so that ento and the services can restart independently.
+  net:
+    image: registry.k8s.io/pause:3.10
+    restart: unless-stopped
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: 0
+
+  ento:
+    image: ento:latest
+    restart: unless-stopped
+    network_mode: service:net
+    devices: [/dev/net/tun]
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/run]
+    volumes: [ento-state:/var/lib/ento]
+
+  # Example service, reachable at the device's ento address on port 80 unless the network's rules forbid it.
+  web:
+    image: nginx:alpine
+    restart: unless-stopped
+    network_mode: service:net
+
+volumes:
+  ento-state:

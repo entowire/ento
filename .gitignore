@@ -1,0 +1,7 @@
+/target/
+/dist/
+CLAUDE.local.md
+protocol/model/*.jar
+protocol/model/states/
+*_TTrace_*
+__pycache__/

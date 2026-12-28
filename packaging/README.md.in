@@ -1,0 +1,60 @@
+# @NAME@
+
+Peer-to-peer post-quantum WireGuard mesh with a replicated signed ledger.
+
+## Quick start
+
+Installing this package does not enable or start any service. Initialize a new
+network or join an existing one first:
+
+```sh
+# First node of a new network:
+sudo @NAME@ init --address PUBLIC_HOST:7777 --name hub-1
+
+# Or join an existing network on a device:
+sudo @NAME@ join --name laptop 'ento://...'
+```
+
+Then enable and start the systemd service:
+
+```sh
+sudo systemctl enable --now @NAME@.service
+sudo @NAME@ status
+```
+
+To pass extra flags to `up` (for example `--name-as home`), create
+`/etc/default/@NAME@`:
+
+```sh
+ENTO_UP_ARGS="--name-as home"
+```
+
+## Multiple networks
+
+Use the template unit `@NAME@@<network>.service`, which reads state from
+`/var/lib/@NAME@-<network>` and optional flags from `/etc/default/@NAME@-<network>`:
+
+```sh
+sudo @NAME@ -d /var/lib/@NAME@-work join --name laptop 'ento://...'
+sudo systemctl enable --now @NAME@@work.service
+```
+
+## Manual unit overrides
+
+If you previously installed unit files under `/etc/systemd/system/@NAME@.service`
+or `/etc/systemd/system/@NAME@@.service`, systemd uses those instead of the
+packaged units in `/usr/lib/systemd/system/`. Remove the manual copies and run
+`sudo systemctl daemon-reload` to switch to the packaged units.
+
+## Upgrades and removal
+
+- Upgrading restarts only services that are already running.
+- Removing or purging this package never deletes keys or ledger state under
+  `/var/lib/@NAME@`, `/var/lib/@NAME@-*`, `/etc/default/@NAME@`, or
+  `/etc/default/@NAME@-*`. Delete those directories manually only if you intend
+  to destroy the device identity and local ledger state.
+
+## License
+
+Copyright 2026 Marius David. Licensed under the GNU General Public License,
+version 3 or later (`GPL-3.0-or-later`). See `/usr/share/doc/@NAME@/LICENSE`.

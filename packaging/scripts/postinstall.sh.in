@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+
+for unit in "@NAME@.service" "@NAME@@.service"; do
+    if [ -f "/etc/systemd/system/$unit" ]; then
+        echo "@NAME@: notice: /etc/systemd/system/$unit overrides the packaged unit in /usr/lib/systemd/system/$unit"
+    fi
+done
+
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+
+    is_upgrade=0
+    case "${1:-}" in
+        configure)
+            [ -n "${2:-}" ] && is_upgrade=1
+            ;;
+        [0-9]*)
+            [ "$1" -ge 2 ] 2>/dev/null && is_upgrade=1
+            ;;
+    esac
+
+    if [ "$is_upgrade" -eq 1 ]; then
+        systemctl try-restart "@NAME@.service" >/dev/null 2>&1 || true
+        systemctl list-units --type=service --state=active --no-legend --plain "@NAME@@*.service" 2>/dev/null | while read -r inst _rest; do
+            [ -n "$inst" ] && systemctl try-restart "$inst" >/dev/null 2>&1 || true
+        done
+    fi
+fi

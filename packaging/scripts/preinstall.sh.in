@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+# On a first installation, a program that is already at this path belongs to something else.
+case "${1:-}" in
+    install|1)
+        if [ -e "/usr/bin/@NAME@" ]; then
+            echo "@NAME@: /usr/bin/@NAME@ already exists and does not belong to this package. Nothing was installed." >&2
+            echo "@NAME@: remove the other program first, then install again." >&2
+            exit 1
+        fi
+        ;;
+esac
