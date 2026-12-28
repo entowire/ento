@@ -1,6 +1,6 @@
-# ento protocol, draft
+# ento protocol
 
-Working draft. Admins sign, nodes order, devices verify. Peers' endpoints and sessions never enter the ledger.
+Admins sign, nodes order, devices verify. Peers' endpoints and sessions never enter the ledger.
 
 ## 1. Primitives
 
