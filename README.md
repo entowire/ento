@@ -12,8 +12,7 @@ One static binary, `ento`, does all of it on Linux (amd64, arm64 and armv7), in 
 The protocol is in [protocol/protocol.md](protocol/protocol.md), also at
 https://entowire.com/protocol. This is its reference implementation, in Rust.
 
-**Status: experimental.** It has been tested in labs and containers, not yet in daily use on many
-machines, and no one outside the project has audited it.
+No one outside the project has audited it yet.
 
 Install it with `curl -fsSL https://entowire.com/dist/install.sh | sh`. There are packages for Debian 12,
 Ubuntu 22.04, Fedora, RHEL, AlmaLinux and Rocky Linux 8, and later versions of them. The installer also adds
