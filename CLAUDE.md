@@ -5,8 +5,8 @@ A WireGuard network that governs itself: one binary, `ento`, in Rust, its Androi
 - **The protocol is frozen.** `protocol/protocol.md` is the specification and does not change. What an
   implementation decides for itself (names, key storage, packaging, command line) stays out of it.
   After any change to `protocol/render.py`: `python3 protocol/render.py > protocol/protocol.html`.
-- **No legacy.** ento 0.8 and earlier were another protocol, in Go; they are in the git history. Nothing
-  of their state, formats or messages is read or migrated.
+- **No legacy**, in code or in documents. No state, formats or messages of earlier programs are read or
+  migrated, and no text tells about them.
 - Simple over complex, security first. No member device opens a public TCP port. Help and error
   messages are informative and general.
 - Tests: `cargo test`, then the lab tests in `check/` for whatever a change touches. Only throwaway

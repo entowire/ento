@@ -15,9 +15,6 @@ https://entowire.com/protocol. This is its reference implementation, in Rust.
 **Status: experimental.** It has been tested in labs and containers, not yet in daily use on many
 machines, and no one outside the project has audited it.
 
-Versions before 0.40 (0.8 and earlier, in Go) are a different protocol. They are retired and share no
-format with this one; their source is in this repository's history, at the tag `v0.8.34`.
-
 Install it with `curl -fsSL https://entowire.com/dist/install.sh | sh`. There are packages for Debian 12,
 Ubuntu 22.04, Fedora, RHEL, AlmaLinux and Rocky Linux 8, and later versions of them. The installer also adds
 their repository, so that updates come with the system's (`ENTO_NO_REPO=1` prevents that). To do it by hand:
