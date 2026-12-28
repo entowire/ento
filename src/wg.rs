@@ -66,6 +66,9 @@ pub enum WgEvent {
     },
 }
 
+/// WireGuard repeats an unanswered handshake every 5 s, so this is after about 10 s.
+const WG_STALLED_AFTER: u32 = 3;
+
 /// Multi-peer userspace WireGuard engine built on `gotatun-noise` (Noise IKpsk2, `aws-lc-rs`).
 pub struct WgEngine {
     static_private: x25519::StaticSecret,
@@ -77,6 +80,8 @@ pub struct WgEngine {
     idx_to_peer: HashMap<u32, [u8; 32]>,
     /// Bounded FIFO of local receiver indexes per peer so `idx_to_peer` never grows without bound.
     peer_indexes: BTreeMap<[u8; 32], VecDeque<u32>>,
+    /// Handshakes started with each peer since the last sign of a session that works in both directions.
+    unanswered: BTreeMap<[u8; 32], u32>,
     mtu: u16,
 }
 
@@ -93,6 +98,7 @@ impl WgEngine {
             peers: BTreeMap::new(),
             idx_to_peer: HashMap::new(),
             peer_indexes: BTreeMap::new(),
+            unanswered: BTreeMap::new(),
             mtu,
         }
     }
@@ -116,10 +122,12 @@ impl WgEngine {
             self.rate_limiter.clone(),
         );
         self.peers.insert(peer_pub, tunn);
+        self.unanswered.remove(&peer_pub);
     }
 
     pub fn remove_peer(&mut self, peer_pub: &[u8; 32]) {
         self.peers.remove(peer_pub);
+        self.unanswered.remove(peer_pub);
         if let Some(idxs) = self.peer_indexes.remove(peer_pub) {
             for idx in idxs {
                 if self.idx_to_peer.get(&idx) == Some(peer_pub) {
@@ -155,9 +163,20 @@ impl WgEngine {
     pub fn initiate_handshake(&mut self, peer_pub: &[u8; 32]) -> Option<Vec<u8>> {
         let tunn = self.peers.get_mut(peer_pub)?;
         let init = tunn.format_handshake_initiation(true)?;
-        let idx = init.sender_idx.get();
-        self.insert_local_idx(*peer_pub, idx);
-        Some(Packet::from(WgKind::HandshakeInit(init)).to_vec())
+        let wg = WgKind::HandshakeInit(init);
+        self.record_outbound_idx(peer_pub, &wg);
+        Some(Packet::from(wg).to_vec())
+    }
+
+    /// The peers with which `WG_STALLED_AFTER` handshakes in a row led to nothing. Each is named once, and
+    /// again after as many more.
+    pub fn take_stalled(&mut self) -> Vec<[u8; 32]> {
+        let stalled: Vec<_> =
+            self.unanswered.iter().filter(|(_, n)| **n >= WG_STALLED_AFTER).map(|(p, _)| *p).collect();
+        for peer in &stalled {
+            self.unanswered.remove(peer);
+        }
+        stalled
     }
 
     /// Encapsulate an outbound inner IP packet destined for `peer_pub`.
@@ -239,10 +258,12 @@ impl WgEngine {
                     wg_packet: Packet::from(reply).to_vec(),
                 });
                 if confirmed {
+                    self.unanswered.remove(&peer_pub);
                     self.send_queued(peer_pub, &mut events);
                 }
             }
             TunnResult::WriteToTunnel(inner) => {
+                self.unanswered.remove(&peer_pub);
                 if !inner.is_empty() {
                     let mut ip_packet = inner.to_vec();
                     // Trim WireGuard 16-byte padding to exact IPv4/IPv6 packet length.
@@ -323,6 +344,7 @@ impl WgEngine {
     fn record_outbound_idx(&mut self, peer_pub: &[u8; 32], wg: &WgKind) {
         match wg {
             WgKind::HandshakeInit(init) => {
+                *self.unanswered.entry(*peer_pub).or_default() += 1;
                 self.insert_local_idx(*peer_pub, init.sender_idx.get());
             }
             WgKind::HandshakeResp(resp) => {

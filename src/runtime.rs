@@ -1923,6 +1923,14 @@ impl Daemon {
         if self.last_timer_tick.elapsed() >= Duration::from_millis(250) {
             self.last_timer_tick = Instant::now();
             self.filter.gc_flows(now);
+            for peer_pub in self.data_wg.take_stalled() {
+                if let Some(&pid) = self.peer_id_by_wg.get(&peer_pub)
+                    && !self.psk_needed.contains(&pid)
+                    && self.psk_mgr.handshake_stalled(pid)
+                {
+                    self.psk_needed.push_back(pid);
+                }
+            }
             for ev in self.data_wg.update_timers() {
                 if let WgEvent::Transmit { peer_pub, wg_packet } = ev {
                     if let Some(&pid) = self.peer_id_by_wg.get(&peer_pub) {

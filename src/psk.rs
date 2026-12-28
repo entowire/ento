@@ -45,6 +45,8 @@ struct PeerPskState {
     peer_key_hash: Hash,
     current_psk: [u8; 32],
     has_working_session: bool,
+    /// Handshakes go unanswered: the next key also starts one.
+    stalled: bool,
     last_offered: u64,
     in_flight: Option<InFlightOffer>,
     retry_after: Option<i64>,
@@ -98,6 +100,7 @@ impl<S: GenStore> PskManager<S> {
                 peer_key_hash,
                 current_psk: psk,
                 has_working_session: false,
+                stalled: false,
                 last_offered: 0,
                 in_flight: None,
                 retry_after: None,
@@ -113,6 +116,18 @@ impl<S: GenStore> PskManager<S> {
     pub fn set_working_session(&mut self, peer_id: u32, working: bool) {
         if let Some(p) = self.peers.get_mut(&peer_id) {
             p.has_working_session = working;
+        }
+    }
+
+    /// Handshakes with this peer go unanswered, perhaps because the two hold different keys. Returns whether
+    /// to offer a new one now: not if an offer is out, or will be repeated anyway.
+    pub fn handshake_stalled(&mut self, peer_id: u32) -> bool {
+        match self.peers.get_mut(&peer_id) {
+            Some(p) if p.in_flight.is_none() && p.retry_after.is_none() => {
+                p.stalled = true;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -262,7 +277,7 @@ impl<S: GenStore> PskManager<S> {
         peer.in_flight = None;
         peer.retry_after = None;
         peer.current_psk = psk;
-        let trigger_handshake = !peer.has_working_session;
+        let trigger_handshake = std::mem::take(&mut peer.stalled) || !peer.has_working_session;
 
         Some(OfferOutcome {
             install: PskInstall {
@@ -307,7 +322,7 @@ impl<S: GenStore> PskManager<S> {
         }
         peer.retry_after = None;
         peer.current_psk = psk;
-        let trigger_handshake = !peer.has_working_session;
+        let trigger_handshake = std::mem::take(&mut peer.stalled) || !peer.has_working_session;
 
         Some(PskInstall {
             peer_id: from_peer,

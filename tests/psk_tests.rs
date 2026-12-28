@@ -86,3 +86,69 @@ fn test_psk_bringup_rotation_simultaneous_skew_and_restart() {
     mgr_a_clean.add_peer(5, sk_c.public_key().clone());
     assert_eq!(mgr_a_clean.store.get_last_gen(&sk_c.public_key().key_hash()), 0);
 }
+
+/// Two devices with a session lose it and hold different keys. Handshakes alone can never repair that: after
+/// three without an answer, one offers a new key, and a handshake with it follows (section 5 step 7).
+#[test]
+fn test_stalled_handshake_leads_to_a_new_key() {
+    use ento::wg::{WgEngine, WgEvent};
+    let sk = [SigningKey::from_seed(b"psk-stall-a"), SigningKey::from_seed(b"psk-stall-b")];
+    let mut a = PskManager::new([0x11u8; 48], 2, sk[0].clone(), MemoryGenStore::default());
+    let mut b = PskManager::new([0x11u8; 48], 5, sk[1].clone(), MemoryGenStore::default());
+    a.add_peer(5, sk[1].public_key().clone());
+    b.add_peer(2, sk[0].public_key().clone());
+    let mut wg = [WgEngine::new([7; 32], 1280), WgEngine::new([9; 32], 1280)];
+    let public = [wg[0].public_key(), wg[1].public_key()];
+    wg[0].add_peer(public[1], Some([1; 32]), Some(25));
+    wg[1].add_peer(public[0], Some([2; 32]), Some(25));
+
+    // Delivers a packet and all that follow from it; returns whether data packets went both ways.
+    fn deliver(wg: &mut [WgEngine; 2], first: Vec<u8>) -> bool {
+        let (mut wire, mut data) = (vec![(1, first)], false);
+        while let Some((to, packet)) = wire.pop() {
+            data |= packet[0] == 4;
+            for event in wg[to].decapsulate(&packet) {
+                if let WgEvent::Transmit { wg_packet, .. } = event {
+                    wire.push((1 - to, wg_packet));
+                }
+            }
+        }
+        data
+    }
+
+    a.set_working_session(5, true);
+    b.set_working_session(2, true);
+    for n in 1..=3 {
+        assert!(wg[0].take_stalled().is_empty(), "not after {} handshakes", n - 1);
+        let init = wg[0].initiate_handshake(&public[1]).unwrap();
+        assert!(!deliver(&mut wg, init), "the keys differ");
+    }
+    assert_eq!(wg[0].take_stalled(), [public[1]]);
+    assert!(wg[0].take_stalled().is_empty(), "named once");
+
+    let now = 1_770_000_000i64;
+    assert!(a.handshake_stalled(5));
+    // The other device is offline: the offer is dropped and not repeated for ever, but the next stall offers again.
+    a.start_offer(5, via(1), now, false).unwrap();
+    assert!(!a.handshake_stalled(5), "an offer is out");
+    a.cancel_pending_offer(5, now);
+    assert!(a.poll_retry(5, via(1), now + 60).is_none());
+    assert!(a.handshake_stalled(5));
+    let offer = a.start_offer(5, via(1), now + 60, false).unwrap();
+    let answer = b.handle_offer(&offer, via(1), now + 60).unwrap();
+    let install = a.handle_reply(5, &answer.reply).unwrap();
+    assert!(install.trigger_handshake, "although there was a session");
+    wg[1].set_preshared_key(&public[0], Some(answer.install.psk));
+    wg[0].set_preshared_key(&public[1], Some(install.psk));
+    let init = wg[0].initiate_handshake(&public[1]).unwrap();
+    assert!(deliver(&mut wg, init), "a session with the new key");
+    for _ in 0..2 {
+        wg[0].initiate_handshake(&public[1]).unwrap();
+    }
+    assert!(wg[0].take_stalled().is_empty(), "a session starts the count again");
+
+    // Later rotations do not force a handshake.
+    let offer = a.start_offer(5, via(1), now + 90, true).unwrap();
+    let answer = b.handle_offer(&offer, via(1), now + 90).unwrap();
+    assert!(!a.handle_reply(5, &answer.reply).unwrap().trigger_handshake);
+}
