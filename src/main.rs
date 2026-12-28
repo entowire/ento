@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::env;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process;
 
@@ -13,8 +14,8 @@ use ento::dns::domain_for_net;
 use ento::fido2::{Fido2DeviceEntry, discover_fido2_devices, get_device_info};
 use ento::keys::{
     DeviceKeyBackend, DiskDeviceKeyBackend, EncryptedKeyFile, KeyRole, KeySigner, ProposalFile,
-    add_entry_signatures, format_utc, load_public_key_arg, obtain_passphrase, sign_entry_signers,
-    summarize_entry_detailed, unlock_key_file, verify_proposal_before_sign,
+    add_entry_signatures, format_utc, load_public_key_arg, obtain_changed_passphrase, obtain_passphrase,
+    sign_entry_signers, summarize_entry_detailed, unlock_key, unlock_key_file, verify_proposal_before_sign,
 };
 use ento::ledger::State;
 use ento::paxos::{PaxosNode, PaxosStore, replay_chain};
@@ -97,15 +98,21 @@ Options:
   --ipv4 CIDR            Overlay IPv4 range (default: random /20 from 100.64.0.0/10)
   --relay HOST:PORT      Blind TCP relay address (repeatable, max 8)
   --default-deny         Start with an empty policy (deny all until allowed)
-  --admin-key FILE       Where to save the encrypted admin key (default: DIR/admin.key)
-  --recovery-key FILE    Where to save the encrypted recovery key (default: DIR/recovery.key)
-  --fido2                Protect the admin key with a FIDO2 security key (hmac-secret touch)
+  --admin-key FILE       Admin key: the one in FILE, or a new one saved there if there is no
+                         such file (default: a new one in DIR/admin.key)
+  --recovery-key FILE    Recovery key, likewise (default: a new one in DIR/recovery.key)
+  --no-passphrase        Do not encrypt the new admin key, for automated deployments
+  --fido2                Protect the new admin key with a FIDO2 security key (hmac-secret touch)
   --tpm                  Seal device and WireGuard keys in the local TPM 2.0
   --tpm-pcrs LIST        Optional SHA-256 PCRs to bind TPM sealing to (e.g. 0,7; none by default)
 
 Note: --tpm requires a TPM 2.0 with an empty owner hierarchy password.
 With --tpm, the device keys work only on this machine.
-The admin and recovery keys are encrypted and never written to identity.json.
+The admin and recovery keys are never written to identity.json. The recovery key always has a
+passphrase. Whoever can read an admin key without one controls the network; 'ento admin
+passphrase FILE' adds one at any time.
+Passphrases are asked for, or taken from ENTO_ADMIN_PASSPHRASE and ENTO_RECOVERY_PASSPHRASE, or
+from ENTO_PASSPHRASE or --passphrase-file for both.
 Neither key file is needed by a running node: keep the admin key only where you
 run admin commands, and store the recovery key offline.
 
@@ -211,11 +218,16 @@ Example:
 Manage network admins and approval threshold.
 
 Usage:
-  ento admin keygen <FILE> [--role admin|recovery] [--fido2]
+  ento admin keygen <FILE> [--role admin|recovery] [--fido2 | --no-passphrase]
+  ento admin passphrase <FILE> [--new-passphrase-file FILE | --no-passphrase]
   ento admin list
   ento admin add --key ADMIN.KEY [--threshold N] [--out FILE] <KEY_FILE_OR_PUBKEY>
   ento admin remove --key ADMIN.KEY [--threshold N] [--out FILE] <KEY_HASH_OR_FILE>
   ento admin threshold --key ADMIN.KEY [--out FILE] <N>
+
+'passphrase' adds, changes or (--no-passphrase, admin keys only) removes the passphrase of a key
+file. The key stays the same, so the network needs no change. The new passphrase is asked for, or
+taken from ENTO_NEW_PASSPHRASE.
 
 Multi-admin workflow (when threshold > 1 or adding a remote admin's key):
   1. Admin 1 creates a proposal:  ento ... --key a1.key --out change.prop
@@ -810,6 +822,54 @@ fn main() {
     }
 }
 
+fn print_no_passphrase_note(path: &Path) {
+    println!(
+        "The admin key has no passphrase: whoever can read {0} controls the network.\n\
+         Add one with 'ento admin passphrase {0}'.",
+        path.display()
+    );
+}
+
+/// Unlocks the key in an existing file, which must be of that role.
+fn use_key_file(opts: &GlobalOpts, path: &Path, role: KeyRole) -> Result<SigningKey, String> {
+    let kf = EncryptedKeyFile::load(path)?;
+    if kf.role != role.as_str() {
+        return Err(format!("{} holds a key for the role '{}', not '{}'", path.display(), kf.role, role.as_str()));
+    }
+    let (_, sk) = unlock_key(path, opts.passphrase_file.as_deref(), opts.fido2_device.as_deref())?;
+    Ok(sk)
+}
+
+/// Makes a key and its file, which is not saved yet.
+fn new_key(
+    opts: &GlobalOpts,
+    role: KeyRole,
+    fido2: bool,
+    no_passphrase: bool,
+) -> Result<(SigningKey, EncryptedKeyFile), String> {
+    let sk = SigningKey::generate();
+    let kf = if fido2 {
+        EncryptedKeyFile::encrypt_fido2(role, &sk, opts.fido2_device.as_deref())?
+    } else if no_passphrase {
+        EncryptedKeyFile::unencrypted(role, &sk)?
+    } else {
+        let role_env = match role {
+            KeyRole::Admin => "ENTO_ADMIN_PASSPHRASE",
+            KeyRole::Recovery => "ENTO_RECOVERY_PASSPHRASE",
+        };
+        let mut pass = obtain_passphrase(
+            &format!("New passphrase for {} key", role.as_str()),
+            Some(role_env),
+            opts.passphrase_file.as_deref(),
+            true,
+        )?;
+        let kf = EncryptedKeyFile::encrypt(role, &sk, &pass)?;
+        pass.zeroize();
+        kf
+    };
+    Ok((sk, kf))
+}
+
 fn cmd_init(opts: &GlobalOpts) -> Result<(), String> {
     let dir = &opts.dir;
     let args = &opts.rest;
@@ -821,6 +881,7 @@ fn cmd_init(opts: &GlobalOpts) -> Result<(), String> {
     let mut admin_key_path: Option<PathBuf> = None;
     let mut recovery_key_path: Option<PathBuf> = None;
     let mut use_fido2 = false;
+    let mut no_passphrase = false;
     let mut use_tpm = false;
     let mut tpm_pcrs: Vec<u8> = Vec::new();
 
@@ -860,6 +921,9 @@ fn cmd_init(opts: &GlobalOpts) -> Result<(), String> {
             "--fido2" => {
                 use_fido2 = true;
             }
+            "--no-passphrase" => {
+                no_passphrase = true;
+            }
             "--tpm" => {
                 use_tpm = true;
             }
@@ -886,21 +950,33 @@ fn cmd_init(opts: &GlobalOpts) -> Result<(), String> {
         ));
     }
 
+    // A key file named on the command line may exist already: then it is the key to use.
+    let use_admin = admin_key_path.as_ref().is_some_and(|p| p.exists());
+    let use_recovery = recovery_key_path.as_ref().is_some_and(|p| p.exists());
     let admin_path = admin_key_path.unwrap_or_else(|| dir.join("admin.key"));
     let recovery_path = recovery_key_path.unwrap_or_else(|| dir.join("recovery.key"));
     if admin_path == recovery_path {
         return Err("--admin-key and --recovery-key must be two separate files".into());
     }
-    if admin_path.exists() {
-        return Err(format!(
-            "refusing to overwrite existing admin key file {}",
-            admin_path.display()
-        ));
+    for (flag, path, used) in [
+        ("--admin-key", &admin_path, use_admin),
+        ("--recovery-key", &recovery_path, use_recovery),
+    ] {
+        if !used && path.exists() {
+            return Err(format!(
+                "{} already exists (pass {flag} {} to use the key in it)",
+                path.display(),
+                path.display()
+            ));
+        }
     }
-    if recovery_path.exists() {
+    if use_fido2 && no_passphrase {
+        return Err("--fido2 and --no-passphrase exclude each other".into());
+    }
+    if use_admin && (use_fido2 || no_passphrase) {
         return Err(format!(
-            "refusing to overwrite existing recovery key file {}",
-            recovery_path.display()
+            "--fido2 and --no-passphrase are for a new admin key, but {} exists (see 'ento admin passphrase')",
+            admin_path.display()
         ));
     }
 
@@ -916,36 +992,20 @@ fn cmd_init(opts: &GlobalOpts) -> Result<(), String> {
     };
     let label = Label::new(&name).map_err(|e| format!("invalid --name: {e}"))?;
 
-    let admin_sk = SigningKey::generate();
-    let rec_sk = SigningKey::generate();
     let dev_sk = SigningKey::generate();
     let (wg_priv, wg_pub) = generate_x25519();
-
-    let admin_kf = if use_fido2 {
-        EncryptedKeyFile::encrypt_fido2(
-            KeyRole::Admin,
-            &admin_sk,
-            opts.fido2_device.as_deref(),
-        )?
+    let (admin_sk, admin_kf) = if use_admin {
+        (use_key_file(opts, &admin_path, KeyRole::Admin)?, None)
     } else {
-        let mut admin_pass = obtain_passphrase(
-            "New passphrase for admin key",
-            Some("ENTO_ADMIN_PASSPHRASE"),
-            opts.passphrase_file.as_deref(),
-            true,
-        )?;
-        let kf = EncryptedKeyFile::encrypt(KeyRole::Admin, &admin_sk, &admin_pass)?;
-        admin_pass.zeroize();
-        kf
+        let (sk, kf) = new_key(opts, KeyRole::Admin, use_fido2, no_passphrase)?;
+        (sk, Some(kf))
     };
-    let mut recovery_pass = obtain_passphrase(
-        "New passphrase for recovery key",
-        Some("ENTO_RECOVERY_PASSPHRASE"),
-        opts.passphrase_file.as_deref(),
-        true,
-    )?;
-    let rec_kf = EncryptedKeyFile::encrypt(KeyRole::Recovery, &rec_sk, &recovery_pass)?;
-    recovery_pass.zeroize();
+    let (rec_sk, rec_kf) = if use_recovery {
+        (use_key_file(opts, &recovery_path, KeyRole::Recovery)?, None)
+    } else {
+        let (sk, kf) = new_key(opts, KeyRole::Recovery, false, false)?;
+        (sk, Some(kf))
+    };
 
     let root = Root {
         protocol: PROTOCOL_VERSION,
@@ -1021,8 +1081,12 @@ fn cmd_init(opts: &GlobalOpts) -> Result<(), String> {
     } else {
         NodeIdentity::plain(1, &dev_sk, &wg_priv)
     };
-    admin_kf.save_new(&admin_path)?;
-    rec_kf.save_new(&recovery_path)?;
+    if let Some(kf) = &admin_kf {
+        kf.save_new(&admin_path)?;
+    }
+    if let Some(kf) = &rec_kf {
+        kf.save_new(&recovery_path)?;
+    }
     store.save_identity(&ident).map_err(|e| e.to_string())?;
     let node = PaxosNode::from_genesis(1, dev_sk, store, genesis).map_err(|e| e.to_string())?;
     let v4 = node.state.root.ipv4.ip_for_device(1);
@@ -1032,13 +1096,14 @@ fn cmd_init(opts: &GlobalOpts) -> Result<(), String> {
     } else {
         ""
     };
+    let origin = |new: bool| if new { "" } else { " (existing)" };
     println!(
         "Initialized network {} in {}\n\
          IPv4 range: {}\n\
          Node #1 ({name}): {v4} / {v6}\n\
          {tpm_note}\
-         Admin key:    {}\n\
-         Recovery key: {}\n\
+         Admin key:    {}{}\n\
+         Recovery key: {}{}\n\
          Neither key file is needed by a running node: keep the admin key only where\n\
          you run admin commands (--key FILE), and store the recovery key offline.\n\
          Next: start the node with 'ento up', then create an invite with 'ento invite --key {}'.",
@@ -1046,9 +1111,14 @@ fn cmd_init(opts: &GlobalOpts) -> Result<(), String> {
         dir.display(),
         format_prefix4(node.state.root.ipv4),
         admin_path.display(),
+        origin(admin_kf.is_some()),
         recovery_path.display(),
+        origin(rec_kf.is_some()),
         admin_path.display(),
     );
+    if no_passphrase {
+        print_no_passphrase_note(&admin_path);
+    }
     Ok(())
 }
 
@@ -1628,12 +1698,13 @@ fn cmd_remove_node(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
 fn cmd_admin(opts: &GlobalOpts) -> Result<(), String> {
     match opts.rest.first().map(|s| s.as_str()) {
         Some("keygen") => cmd_admin_keygen(opts, &opts.rest[1..]),
+        Some("passphrase") => cmd_admin_passphrase(opts, &opts.rest[1..]),
         Some("list") => cmd_admin_list(opts, &opts.rest[1..]),
         Some("add") => cmd_admin_add(opts, &opts.rest[1..]),
         Some("remove") => cmd_admin_remove(opts, &opts.rest[1..]),
         Some("threshold") => cmd_admin_threshold(opts, &opts.rest[1..]),
         _ => Err(
-            "admin requires 'keygen', 'list', 'add', 'remove', or 'threshold' (run 'ento admin --help')"
+            "admin requires 'keygen', 'passphrase', 'list', 'add', 'remove', or 'threshold' (run 'ento admin --help')"
                 .into(),
         ),
     }
@@ -1643,6 +1714,7 @@ fn cmd_admin_keygen(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
     let mut out_path: Option<PathBuf> = None;
     let mut role = KeyRole::Admin;
     let mut use_fido2 = false;
+    let mut no_passphrase = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -1661,6 +1733,9 @@ fn cmd_admin_keygen(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
             "--fido2" => {
                 use_fido2 = true;
             }
+            "--no-passphrase" => {
+                no_passphrase = true;
+            }
             s if !s.starts_with('-') && out_path.is_none() => {
                 out_path = Some(PathBuf::from(s));
             }
@@ -1676,28 +1751,10 @@ fn cmd_admin_keygen(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
         ));
     }
 
-    let sk = SigningKey::generate();
-    let kf = if use_fido2 {
-        EncryptedKeyFile::encrypt_fido2(
-            role,
-            &sk,
-            opts.fido2_device.as_deref(),
-        )?
-    } else {
-        let role_env = match role {
-            KeyRole::Admin => Some("ENTO_ADMIN_PASSPHRASE"),
-            KeyRole::Recovery => Some("ENTO_RECOVERY_PASSPHRASE"),
-        };
-        let mut pass = obtain_passphrase(
-            &format!("New passphrase for {} key", role.as_str()),
-            role_env,
-            opts.passphrase_file.as_deref(),
-            true,
-        )?;
-        let kf = EncryptedKeyFile::encrypt(role, &sk, &pass)?;
-        pass.zeroize();
-        kf
-    };
+    if use_fido2 && no_passphrase {
+        return Err("--fido2 and --no-passphrase exclude each other".into());
+    }
+    let (_, kf) = new_key(opts, role, use_fido2, no_passphrase)?;
     kf.save_new(&out_path)?;
     println!(
         "Generated {} key ({}) in {}\nKey hash:   {}\nPublic key: {}",
@@ -1707,6 +1764,77 @@ fn cmd_admin_keygen(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
         kf.key_hash_hex,
         kf.public_key_hex,
     );
+    if no_passphrase {
+        print_no_passphrase_note(&out_path);
+    }
+    Ok(())
+}
+
+fn cmd_admin_passphrase(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
+    let (mut path, mut new_file, mut remove) = (None, None, false);
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        match a.as_str() {
+            "--new-passphrase-file" => {
+                new_file = Some(PathBuf::from(rest.next().ok_or("missing --new-passphrase-file")?));
+            }
+            "--no-passphrase" => remove = true,
+            s if !s.starts_with('-') && path.is_none() => path = Some(PathBuf::from(s)),
+            other => return Err(format!("unknown arg: {other} (run 'ento admin --help')")),
+        }
+    }
+    let path = path.ok_or("admin passphrase requires a key FILE")?;
+    if remove && new_file.is_some() {
+        return Err("--no-passphrase and --new-passphrase-file exclude each other".into());
+    }
+    // A link stays a link: the file it names is replaced.
+    let file = std::fs::canonicalize(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let owner = std::fs::metadata(&file).map_err(|e| e.to_string())?;
+    let save = |kf: &EncryptedKeyFile| {
+        kf.save(&file)?;
+        // sudo must not take the file from its owner.
+        std::os::unix::fs::chown(&file, Some(owner.uid()), Some(owner.gid()))
+            .map_err(|e| format!("{}: changed, but its owner was not kept: {e}", file.display()))
+    };
+    let old = EncryptedKeyFile::load(&file)?;
+    let role = match old.role.as_str() {
+        "admin" => KeyRole::Admin,
+        "recovery" => KeyRole::Recovery,
+        other => return Err(format!("{} holds a key for the unknown role '{other}'", path.display())),
+    };
+    if !old.has_passphrase() && !old.is_unencrypted() {
+        return Err(format!("{} is protected by a security key, not by a passphrase", path.display()));
+    }
+    if remove && role != KeyRole::Admin {
+        return Err("only an admin key may have no passphrase".into());
+    }
+    if remove && old.is_unencrypted() {
+        println!("{} already has no passphrase.", path.display());
+        return Ok(());
+    }
+    let (_, sk) = unlock_key(&file, opts.passphrase_file.as_deref(), None)?;
+    if remove {
+        save(&EncryptedKeyFile::unencrypted(role, &sk)?)?;
+        println!("Removed the passphrase of {}.", path.display());
+        print_no_passphrase_note(&path);
+        return Ok(());
+    }
+    let mut pass = obtain_changed_passphrase(new_file.as_deref())?;
+    let new = EncryptedKeyFile::encrypt(role, &sk, &pass)?;
+    // The key must open again before the old file goes.
+    let opens = new.decrypt(&pass);
+    pass.zeroize();
+    opens?;
+    save(&new)?;
+    if old.is_unencrypted() {
+        println!(
+            "{} now has a passphrase. Copies and backups made before do not: delete them, or replace the\n\
+             key with 'ento admin add' and 'ento admin remove' if someone else may have read one.",
+            path.display()
+        );
+    } else {
+        println!("Changed the passphrase of {}. Older copies still open with the old one.", path.display());
+    }
     Ok(())
 }
 

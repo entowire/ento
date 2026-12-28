@@ -3,6 +3,7 @@ use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -24,6 +25,8 @@ use crate::types::{
 
 pub const KEY_FILE_VERSION: u32 = 1;
 pub const BACKEND_PASSPHRASE: &str = "passphrase";
+/// The admin key as it is, for machines that must use it with nobody present.
+pub const BACKEND_NONE: &str = "none";
 pub const BACKEND_FIDO2_HMAC: &str = "fido2-hmac-secret";
 
 // Argon2id defaults (OWASP recommended: 64 MiB, 3 iterations, 1 lane) and safe bounds when reading files.
@@ -144,7 +147,7 @@ impl KeyRole {
     }
 }
 
-/// Encrypted standalone key file (mode 0600) for admin and recovery keys.
+/// Standalone key file (mode 0600) for admin and recovery keys. Only an admin key may be unencrypted.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EncryptedKeyFile {
@@ -162,9 +165,15 @@ pub struct EncryptedKeyFile {
     pub p_cost: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fido2: Option<Fido2KeyMeta>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub salt_hex: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub nonce_hex: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ciphertext_hex: String,
+    /// The key itself, in a file without a passphrase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_hex: Option<String>,
 }
 
 fn derive_kek_argon2id(
@@ -267,7 +276,57 @@ impl EncryptedKeyFile {
             salt_hex: hex::encode(salt),
             nonce_hex: hex::encode(nonce_bytes),
             ciphertext_hex: hex::encode(plaintext),
+            secret_hex: None,
         })
+    }
+
+    /// An admin key file without a passphrase.
+    pub fn unencrypted(role: KeyRole, sk: &SigningKey) -> Result<Self, String> {
+        if role != KeyRole::Admin {
+            return Err("only an admin key may have no passphrase".into());
+        }
+        let pk = sk.public_key();
+        Ok(Self {
+            version: KEY_FILE_VERSION,
+            role: role.as_str().to_string(),
+            backend: BACKEND_NONE.to_string(),
+            public_key_hex: hex::encode(pk.to_bytes()),
+            key_hash_hex: hex::encode(pk.key_hash()),
+            kdf: "none".to_string(),
+            m_cost: None,
+            t_cost: None,
+            p_cost: None,
+            fido2: None,
+            salt_hex: String::new(),
+            nonce_hex: String::new(),
+            ciphertext_hex: String::new(),
+            secret_hex: Some(hex::encode([&sk.mldsa_seed()[..], &sk.ed25519_seed()[..]].concat())),
+        })
+    }
+
+    fn read_unencrypted(&self) -> Result<SigningKey, String> {
+        if self.role != KeyRole::Admin.as_str() {
+            return Err("only an admin key may have no passphrase".into());
+        }
+        let hex_text = self.secret_hex.as_deref().ok_or("key file has no secret_hex")?;
+        let seeds: [u8; 64] = hex::decode(hex_text)
+            .ok()
+            .and_then(|b| b.try_into().ok())
+            .ok_or("bad secret_hex")?;
+        let (mldsa, ed25519) = seeds.split_at(32);
+        let sk = SigningKey::from_raw_seeds(mldsa.try_into().unwrap(), ed25519.try_into().unwrap());
+        if hex::encode(sk.public_key().key_hash()) != self.key_hash_hex {
+            return Err("the key does not match the key_hash in its file".into());
+        }
+        Ok(sk)
+    }
+
+    pub fn has_passphrase(&self) -> bool {
+        self.backend == BACKEND_PASSPHRASE
+    }
+
+    pub fn is_unencrypted(&self) -> bool {
+        self.backend == BACKEND_NONE
     }
 
     pub fn encrypt_fido2(
@@ -325,6 +384,7 @@ impl EncryptedKeyFile {
             salt_hex: hex::encode(salt),
             nonce_hex: hex::encode(nonce_bytes),
             ciphertext_hex: hex::encode(plaintext),
+            secret_hex: None,
         })
     }
 
@@ -335,6 +395,11 @@ impl EncryptedKeyFile {
                 path.display()
             ));
         }
+        self.save(path)
+    }
+
+    /// Writes the file, in place of the one that is there.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
         atomic_write(path, &bytes).map_err(|e| format!("write key file {}: {e}", path.display()))
     }
@@ -642,12 +707,12 @@ pub fn obtain_passphrase(
     ))
 }
 
-/// Load and unlock an encrypted key file (passphrase or FIDO2 `hmac-secret`) into a `KeySigner`.
-pub fn unlock_key_file(
+/// Load a key file and unlock it (passphrase, FIDO2 `hmac-secret`, or none).
+pub fn unlock_key(
     path: &Path,
     passphrase_file: Option<&Path>,
     fido2_device: Option<&Path>,
-) -> Result<(EncryptedKeyFile, Box<dyn KeySigner>), String> {
+) -> Result<(EncryptedKeyFile, SigningKey), String> {
     let kf = EncryptedKeyFile::load(path)?;
     match kf.backend.as_str() {
         BACKEND_PASSPHRASE => {
@@ -662,9 +727,9 @@ pub fn unlock_key_file(
                 passphrase_file,
                 false,
             )?;
-            let signer = kf.unlock_signer(&pass);
+            let sk = kf.decrypt(&pass);
             pass.zeroize();
-            Ok((kf, signer?))
+            Ok((kf, sk?))
         }
         BACKEND_FIDO2_HMAC => {
             let meta = kf
@@ -679,10 +744,57 @@ pub fn unlock_key_file(
                 obtain_fido2_pin(prompt)
             })?;
             let sk = kf.decrypt_with_kek(&mut kek)?;
-            Ok((kf, Box::new(SoftwareSigner::new(sk))))
+            Ok((kf, sk))
+        }
+        BACKEND_NONE => {
+            let mode = fs::metadata(path).map(|m| m.permissions().mode()).unwrap_or(0);
+            if mode & 0o077 != 0 {
+                eprintln!(
+                    "warning: {} has no passphrase and other users can read it (mode {:03o}); use 'chmod 600'",
+                    path.display(),
+                    mode & 0o777
+                );
+            }
+            let sk = kf.read_unencrypted()?;
+            Ok((kf, sk))
         }
         other => Err(format!("unsupported key backend '{other}' in this build")),
     }
+}
+
+/// Load and unlock a key file into a `KeySigner`.
+pub fn unlock_key_file(
+    path: &Path,
+    passphrase_file: Option<&Path>,
+    fido2_device: Option<&Path>,
+) -> Result<(EncryptedKeyFile, Box<dyn KeySigner>), String> {
+    let (kf, sk) = unlock_key(path, passphrase_file, fido2_device)?;
+    Ok((kf, Box::new(SoftwareSigner::new(sk))))
+}
+
+/// The new passphrase of a key that may already have one, which is why the variables and the file
+/// of the present passphrase are not used for it.
+pub fn obtain_changed_passphrase(file: Option<&Path>) -> Result<String, String> {
+    if let Some(f) = file {
+        return obtain_passphrase("New passphrase", None, Some(f), true);
+    }
+    if let Some(p) = env::var("ENTO_NEW_PASSPHRASE").ok().filter(|p| !p.is_empty()) {
+        return Ok(p);
+    }
+    let read = |prompt: &str| {
+        read_tty_secret(prompt).map_err(|_| {
+            "cannot read the new passphrase (no terminal; set ENTO_NEW_PASSPHRASE or pass --new-passphrase-file FILE)"
+                .to_string()
+        })
+    };
+    let first = read("New passphrase: ")?;
+    if first.is_empty() {
+        return Err("passphrase must not be empty (--no-passphrase removes it from an admin key)".into());
+    }
+    if first != read("Confirm new passphrase: ")? {
+        return Err("passphrases do not match".into());
+    }
+    Ok(first)
 }
 
 /// Sign an `EntryBody` using backend-agnostic signers, ordering signatures strictly ascending by `key_hash`.

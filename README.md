@@ -96,7 +96,26 @@ Delete `./vps` on the laptop once the server runs: one identity must never run i
 If `admin.key` or `recovery.key` are in there, move them out first.
 
 ## 4. Admin and recovery keys
-The key files are encrypted. Use `--passphrase-file FILE` or `ENTO_PASSPHRASE` for passphrase input.
+The key files are encrypted with a passphrase. Use `--passphrase-file FILE` or `ENTO_PASSPHRASE` for passphrase input.
+
+`init` uses keys you already have when `--admin-key` or `--recovery-key` names an existing file. It
+needs both keys, because both sign the first block:
+
+```sh
+ento admin keygen admin.key
+ento admin keygen recovery.key --role recovery
+ento init --address SERVER:7777 --admin-key admin.key --recovery-key recovery.key
+```
+
+For automated deployments, `--no-passphrase` (with `init` or `admin keygen`) leaves a new admin key
+unencrypted. Whoever can read that file controls the network. The recovery key always has a passphrase,
+which `init` can take from `ENTO_RECOVERY_PASSPHRASE`. Add, change or remove a passphrase at any time;
+the network needs no change, because the key stays the same:
+
+```sh
+ento admin passphrase admin.key                    # asks for the new passphrase
+ento admin passphrase admin.key --no-passphrase    # removes it (admin keys only)
+```
 
 Keep admin keys off nodes. Keep at least two offline copies of the recovery key.
 
