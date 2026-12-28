@@ -2,7 +2,9 @@
 # Installs ento on Linux (amd64, arm64, armv7) from its newest release:
 #   curl -fsSL https://entowire.com/dist/install.sh | sh
 # It installs the .deb or .rpm package, or the plain binary as /usr/local/bin/ento on other
-# distributions, after checking the SHA-256 that the release lists. It starts nothing.
+# distributions, after checking the release's signature. An ento that is already installed checks it
+# with the release keys it knows. On a first installation the downloaded ento checks itself, which finds
+# a damaged or mixed-up download but cannot protect from a false site. It starts nothing.
 set -eu
 main() {
     base=${ENTO_RELEASES:-https://entowire.com/dist}
@@ -38,14 +40,35 @@ main() {
         die "$path exists and was not installed by this installer or its packages; nothing was changed"
     done
 
-    tmp=$(mktemp -d)
+    if command -v ento >/dev/null 2>&1; then
+        old=$(ento --version | awk '{ print $2 }')
+        [ "$old" != "$version" ] || { echo "ento $version is already installed."; exit 0; }
+        newest=$(printf '%s\n' "$old" "$version" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n1)
+        [ "$newest" = "$version" ] || die "ento $old is installed, which is newer than $version; nothing was changed"
+    fi
+
+    # The first folder where a downloaded program may run (/tmp is sometimes mounted noexec).
+    tmp=
+    for dir in "${TMPDIR:-/tmp}" /var/tmp "$HOME"; do
+        tmp=$(mktemp -d "$dir/ento-install.XXXXXX" 2>/dev/null) || continue
+        printf '#!/bin/sh\n' >"$tmp/try" && chmod +x "$tmp/try"
+        "$tmp/try" 2>/dev/null && break
+        rm -rf "$tmp"
+        tmp=
+    done
+    [ -n "$tmp" ] || die "no folder here lets a downloaded program run; set TMPDIR to one that does"
     trap 'rm -rf "$tmp"' EXIT
     echo "Downloading ento $version ($file)"
-    curl -fsSL -o "$tmp/SHA256SUMS" "$base/$version/SHA256SUMS"
+    curl -fsSL -o "$tmp/ento.release" "$base/$version/ento-$version.release"
     curl -fsSL -o "$tmp/$file" "$base/$version/$file"
-    want=$(awk -v f="$file" '$2 == f { print $1 }' "$tmp/SHA256SUMS")
-    got=$(sha256sum "$tmp/$file" | awk '{ print $1 }')
-    [ -n "$want" ] && [ "$want" = "$got" ] || die "the SHA-256 of $file is wrong; nothing was installed"
+    check=ento
+    if ! ento release --help 2>/dev/null | grep 'ento release verify' >/dev/null; then
+        check=$tmp/ento-linux-$arch
+        [ -e "$check" ] || curl -fsSL -o "$check" "$base/$version/ento-linux-$arch"
+        chmod +x "$check"
+    fi
+    "$check" release verify --version "$version" "$tmp/ento.release" "$tmp/$file" ||
+        die "the release's signature is not valid; nothing was installed"
 
     case "$kind" in
         deb) $as_root dpkg -i "$tmp/$file" ;;
@@ -60,7 +83,7 @@ main() {
     echo "ento $version is installed. Nothing has been started."
     echo "  New network:       sudo ento init --address PUBLIC_HOST:7777 --name NAME"
     echo "  Existing network:  sudo ento join --name NAME 'ento://...'"
-    [ "$kind" = binary ] && echo "Then:                sudo ento up" ||
+    [ "$kind" = binary ] && echo "  Then:              sudo ento up" ||
         echo "  Then:              sudo systemctl enable --now ento"
 }
 main

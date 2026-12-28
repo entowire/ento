@@ -14,7 +14,8 @@ A WireGuard network that governs itself: one binary, `ento`, in Rust, and the pr
 - Every change updates the README in the same commit. `NOTICES` comes from `packaging/notices.py`, to
   run after a dependency changes; dependencies must be compatible with GPLv3.
 - A release: raise the middle version number in `Cargo.toml`, commit, `packaging/release.sh`, then
-  `packaging/publish.sh VERSION`. No release file is ever replaced under the same version.
+  `packaging/publish.sh VERSION`. It is signed with a release key (`src/release.rs`), which takes a
+  person's touch; a release may replace the other key pair, never its own. No release file is ever replaced under the same version.
 - Everything in English. No AI attribution in commits or files.
 - Nothing personal in the repository: no one's machines, networks, addresses, paths or accounts.
   Examples use documentation addresses and invented names. No secrets, encrypted or not.

@@ -19,7 +19,21 @@ format with this one; their source is in this repository's history, at the tag `
 
 Install it with `curl -fsSL https://entowire.com/dist/install.sh | sh`, or take a package or binary
 from `https://entowire.com/dist/VERSION/`, where `https://entowire.com/dist/latest.txt` names the
-newest version and `SHA256SUMS` lists every file.
+newest version.
+
+### Signed releases
+From 0.41.0, `ento-VERSION.release` names every file of a release by its SHA-256 and is signed with a
+release key. There are two release keys, one in use and one kept apart, and either is enough. Each is a
+P-521 key and a FIDO2 key on one hardware security key: both must sign, and the second takes a touch.
+
+Every `ento` has the two public keys built in, so an installed one can check a newer release:
+
+```sh
+ento release verify ento-0.41.0.release ento_0.41.0-1_amd64.deb
+```
+
+The installer does this too. On a first installation nothing on the machine knows the keys yet, so
+that one relies on the site and its HTTPS certificate. The keys are in `src/release.rs`.
 
 ## 2. Quick start
 `up` needs root. It stays in the foreground.
@@ -213,7 +227,7 @@ namespaces or containers. `protocol/vectors/vectors.json` was written from the p
 by `check/make_vectors.py`, a second implementation of its encoding and ledger rules, so it also
 serves to test other implementations. `protocol/model/` has the TLA+ model of the ledger.
 
-`packaging/release.sh` builds a release and `packaging/publish.sh` publishes it.
+`packaging/release.sh` builds and signs a release and `packaging/publish.sh` publishes it.
 
 ## 13. License
 Copyright 2026 Marius David.

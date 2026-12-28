@@ -70,6 +70,7 @@ Admins, keys & recovery:
 
 Infrastructure:
   relay      Run a stateless third-party blind TCP relay
+  release    Verify a signed release, or make one
 
 Global options:
   -d, --dir DIR            State directory (default: {DEFAULT_DIR}, env: ENTO_DIR)
@@ -271,6 +272,22 @@ Usage:
 
 Options:
   --listen HOST:PORT     TCP listen address (default: 0.0.0.0:443)",
+        "release" => "\
+Verify that a release and its files are signed by an ento release key, or make a signed release.
+
+Usage:
+  ento release verify [--version VERSION] RELEASE_FILE [FILE...]
+  ento release make --version VERSION --out RELEASE_FILE FILE...
+
+This program trusts two release keys, and either is enough. Each is a P-521 key and a FIDO2 key on
+one security key. 'make' takes them from the SSH agents in ENTO_RELEASE_AGENTS (colon-separated
+socket paths, default: SSH_AUTH_SOCK), and the FIDO2 key asks for a touch.
+
+Options:
+  --version VERSION      verify: refuse a release of another version; make: the release's version
+
+Example:
+  ento release verify ento-0.41.0.release ento_0.41.0-1_amd64.deb",
         _ => return false,
     };
     println!("{text}");
@@ -638,8 +655,21 @@ fn finalize_admin_entry(
     Ok(())
 }
 
+/// Output cut short by its reader (`ento status | head -1`) ends the program quietly.
+fn exit_quietly_on_closed_output() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let text = info.payload().downcast_ref::<String>();
+        if text.is_some_and(|t| t.starts_with("failed printing to stdout: Broken pipe")) {
+            process::exit(141);
+        }
+        default(info);
+    }));
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
+    exit_quietly_on_closed_output();
     let mut dir = default_dir();
     let mut leading_keys = Vec::new();
     let mut leading_pass_file = None;
@@ -768,6 +798,7 @@ fn main() {
         "keys" => cmd_keys(&opts),
         "fido2" => cmd_fido2(&opts),
         "relay" => cmd_relay(&opts.rest),
+        "release" => cmd_release(&opts.rest),
         other => {
             eprintln!("ento: unknown command '{other}'\nRun 'ento --help' for usage.");
             process::exit(2);
@@ -2623,4 +2654,68 @@ fn cmd_relay(args: &[String]) -> Result<(), String> {
         i += 1;
     }
     run_blind_relay(&listen)
+}
+
+fn cmd_release(args: &[String]) -> Result<(), String> {
+    use ento::release::{self, File, Manifest, PAIR_NAMES};
+    let action = args.first().map(String::as_str).unwrap_or_default();
+    if action != "verify" && action != "make" {
+        return Err("release requires 'verify' or 'make' (run 'ento release --help')".into());
+    }
+    let (mut version, mut out, mut paths) = (None, None, Vec::new());
+    let mut rest = args[1..].iter();
+    while let Some(a) = rest.next() {
+        match a.as_str() {
+            "--version" => version = Some(rest.next().ok_or("missing --version")?),
+            "--out" if action == "make" => out = Some(rest.next().ok_or("missing --out")?),
+            f if f.starts_with('-') => return Err(format!("unknown flag: {f} (run 'ento release --help')")),
+            f => paths.push(f),
+        }
+    }
+    let read = |p: &str| std::fs::read(p).map_err(|e| format!("{p}: {e}"));
+    let entry = |p: &str| -> Result<File, String> {
+        let name = std::path::Path::new(p).file_name().and_then(|n| n.to_str()).ok_or(format!("{p}: no file name"))?;
+        Ok(File::new(name, &read(p)?))
+    };
+
+    if action == "verify" {
+        let (file, files) = paths.split_first().ok_or("release verify requires a RELEASE_FILE")?;
+        let (m, by) = release::verify(&read(file)?, &release::pinned()).map_err(|e| format!("{file} refused: {e}"))?;
+        if version.is_some_and(|v| *v != m.version) {
+            return Err(format!("{file} refused: it is release {}, not {}", m.version, version.unwrap()));
+        }
+        for p in files {
+            let f = entry(p)?;
+            if !m.files.contains(&f) {
+                return Err(format!("{p} refused: it is not this file of release {}", m.version));
+            }
+        }
+        println!("Release {} is signed by the {} release key.", m.version, PAIR_NAMES[by]);
+        for p in files {
+            println!("{p}: OK");
+        }
+        return Ok(());
+    }
+
+    let version = version.ok_or("release make requires --version")?;
+    let out = out.ok_or("release make requires --out")?;
+    if release::parse_version(version).is_none() {
+        return Err(format!("invalid version {version:?} (expected three numbers, like 1.2.3)"));
+    }
+    if paths.is_empty() {
+        return Err("release make requires at least one FILE".into());
+    }
+    let mut files = paths.iter().map(|p| entry(p)).collect::<Result<Vec<_>, _>>()?;
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    let made = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_secs() as i64;
+    let sockets = env::var("ENTO_RELEASE_AGENTS").or_else(|_| env::var("SSH_AUTH_SOCK")).unwrap_or_default();
+    let sockets: Vec<String> = sockets.split(':').filter(|s| !s.is_empty()).map(String::from).collect();
+    let manifest = Manifest { version: version.clone(), made, files, pins: release::pinned() };
+    let signed = release::make(&manifest, &sockets, &|m| eprintln!("{m}"))?;
+    std::fs::write(out, signed).map_err(|e| format!("{out}: {e}"))?;
+    println!("{out}: release {version}, {} files.", manifest.files.len());
+    Ok(())
 }

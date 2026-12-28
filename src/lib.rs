@@ -11,6 +11,7 @@ pub mod ledger;
 pub mod limits;
 pub mod paxos;
 pub mod psk;
+pub mod release;
 pub mod runtime;
 pub mod store;
 pub mod tls;
