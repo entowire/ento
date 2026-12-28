@@ -1146,7 +1146,9 @@ impl Daemon {
             number,
             name: dev.name.as_str().to_string(),
             ipv4: state.root.ipv4.ip_for_device(number),
-            ipv6: ula_ipv6(&state.network, number),
+            ipv6: (number != self.device_id || self.tun.has_ipv6())
+                .then(|| ula_ipv6(&state.network, number)),
+            tags: dev.tags.iter().map(|t| t.as_str().to_string()).collect(),
             node: state.root.nodes.iter().any(|n| n.device == number),
             allowed: number == self.device_id || self.peer_wg_by_id.contains_key(&number),
             direct: self.direct_mgr.direct_endpoint(number),

@@ -1076,7 +1076,7 @@ fn fmt_ports(p: &Ports) -> String {
     }
 }
 
-fn fmt_rule(r: &crate::types::Rule) -> String {
+pub fn fmt_rule(r: &crate::types::Rule) -> String {
     let f: Vec<String> = r.from.iter().map(fmt_selector).collect();
     let t: Vec<String> = r.to.iter().map(fmt_selector).collect();
     let p: Vec<String> = r.ports.iter().map(fmt_ports).collect();

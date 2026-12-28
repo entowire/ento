@@ -91,7 +91,9 @@ pub struct DeviceStatus {
     pub number: u32,
     pub name: String,
     pub ipv4: Ipv4Addr,
-    pub ipv6: Ipv6Addr,
+    /// `None` if this device itself has no IPv6. That another one has none is not known here.
+    pub ipv6: Option<Ipv6Addr>,
+    pub tags: Vec<String>,
     pub node: bool,
     /// The policy lets us exchange something with it.
     pub allowed: bool,
@@ -112,12 +114,18 @@ impl std::fmt::Display for Status {
             write!(f, " blind_relays={}", self.blind_relays.join(","))?;
         }
         for d in &self.devices {
-            write!(f, "\n  #{} {} {} {}", d.number, d.name, d.ipv4, d.ipv6)?;
+            write!(f, "\n  #{} {} {}", d.number, d.name, d.ipv4)?;
+            if let Some(ipv6) = d.ipv6 {
+                write!(f, " {ipv6}")?;
+            }
             if d.node {
                 write!(f, " [node]")?;
             }
             if let Some(endpoint) = d.direct {
                 write!(f, " [direct {endpoint}]")?;
+            }
+            if !d.tags.is_empty() {
+                write!(f, " [tags {}]", d.tags.join(","))?;
             }
             if !d.routes.is_empty() {
                 write!(f, " [routes {}]", d.routes.join(","))?;

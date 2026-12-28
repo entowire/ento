@@ -16,7 +16,7 @@ use ento::dns::domain_for_net;
 use ento::fido2::{Fido2DeviceEntry, discover_fido2_devices, get_device_info};
 use ento::keys::{
     DeviceKeyBackend, DiskDeviceKeyBackend, EncryptedKeyFile, KeyProtection, KeyRole, KeySigner, ProposalFile,
-    add_entry_signatures, format_utc, load_public_key_arg, obtain_changed_passphrase, obtain_passphrase,
+    add_entry_signatures, fmt_rule, format_utc, load_public_key_arg, obtain_changed_passphrase, obtain_passphrase,
     sign_entry_signers, summarize_entry_detailed, unlock_key, unlock_key_file, verify_proposal_before_sign,
 };
 use ento::ledger::State;
@@ -58,9 +58,10 @@ Devices & nodes:
   revoke     Remove a device from the network
   node       Manage consensus nodes (add, remove)
   route      Set or clear subnet / exit routes for a device
+  tag        Set or clear the tags of a device
 
 Access control:
-  policy     Show or clear access rules
+  policy     Show access rules, remove one, or clear all
   allow      Add an access rule between devices, tags, or prefixes
 
 Admins, keys & recovery:
@@ -200,12 +201,27 @@ Usage:
 Examples:
   ento route set --key admin.key 2 0.0.0.0/0
   ento route set --key admin.key 3 10.20.0.0/24,fd12::/64",
+        "tag" => "\
+Set or clear the tags of a device. Access rules can name a tag instead of single devices.
+
+Usage:
+  ento tag set --key ADMIN.KEY [--out FILE] <DEVICE_NUM> <TAG[,TAG...]>
+  ento tag clear --key ADMIN.KEY [--out FILE] <DEVICE_NUM>
+
+'set' replaces all tags the device has. 'ento status' shows device numbers and tags.
+
+Example:
+  ento tag set --key admin.key 3 staff,printers",
         "policy" => "\
-Show current access rules, or clear all rules (deny all).
+Show current access rules with their numbers, remove one, or clear all (deny all).
 
 Usage:
   ento policy
-  ento policy clear --key ADMIN.KEY [--out FILE]",
+  ento policy remove --key ADMIN.KEY [--out FILE] <RULE_NUM>
+  ento policy clear --key ADMIN.KEY [--out FILE]
+
+Rules are kept sorted, so their numbers can change whenever one is added or removed: look at them
+again before removing another.",
         "allow" => "\
 Add an access rule to the network policy.
 
@@ -389,6 +405,8 @@ fn parse_ports(s: &str) -> Result<Vec<Ports>, String> {
             ));
         }
     }
+    let mut seen = Vec::new(); // a set must not name anything twice
+    out.retain(|p| !seen.contains(p) && { seen.push(p.clone()); true });
     Ok(out)
 }
 
@@ -831,6 +849,7 @@ fn main() {
         "revoke" => cmd_revoke(&opts),
         "node" => cmd_node(&opts),
         "route" => cmd_route(&opts),
+        "tag" => cmd_tag(&opts),
         "add-node" => cmd_add_node(&opts, &opts.rest),
         "remove-node" => cmd_remove_node(&opts, &opts.rest),
         "admin" => cmd_admin(&opts),
@@ -1214,9 +1233,7 @@ fn cmd_invite(opts: &GlobalOpts) -> Result<(), String> {
             "--tags" | "-tags" => {
                 i += 1;
                 let s = args.get(i).ok_or("missing --tags")?;
-                for t in s.split(',').filter(|x| !x.is_empty()) {
-                    tags.push(Label::new(t).map_err(|e| e.to_string())?);
-                }
+                tags = parse_tags(s)?;
             }
             "--hours" | "-hours" => {
                 i += 1;
@@ -1346,31 +1363,52 @@ fn cmd_status(dir: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn parse_tags(s: &str) -> Result<Vec<Label>, String> {
+    let tags: Result<BTreeSet<Label>, _> =
+        s.split(',').map(str::trim).filter(|t| !t.is_empty()).map(Label::new).collect();
+    Ok(tags.map_err(|e| e.to_string())?.into_iter().collect())
+}
+
 fn cmd_policy(opts: &GlobalOpts) -> Result<(), String> {
     let dir = &opts.dir;
     let args = &opts.rest;
-    let mut clear = false;
+    let mut pos: Vec<&str> = Vec::new();
     let mut out_file: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "clear" => clear = true,
             "--out" => {
                 i += 1;
                 out_file = Some(PathBuf::from(args.get(i).ok_or("missing --out")?));
             }
-            other => return Err(format!("unknown arg: {other} (run 'ento policy --help')")),
+            s => pos.push(s),
         }
         i += 1;
     }
     let state = load_state(dir)?;
-    if !clear {
-        println!("Policy ({} rules):", state.policy.rules.len());
-        for (idx, r) in state.policy.rules.iter().enumerate() {
-            println!("  [{idx}] {:?} -> {:?} ports {:?}", r.from, r.to, r.ports);
+    let mut rules = state.policy.rules.clone();
+    let desc = match pos[..] {
+        [] => {
+            println!("Policy ({} rules):", rules.len());
+            for (idx, r) in rules.iter().enumerate() {
+                println!("  [{idx}] {}", fmt_rule(r));
+            }
+            return Ok(());
         }
-        return Ok(());
-    }
+        ["clear"] => {
+            rules.clear();
+            "Clear all policy rules (default deny)".to_string()
+        }
+        ["remove", num] => {
+            let idx: usize = num.parse().map_err(|_| "invalid RULE_NUM")?;
+            if idx >= rules.len() {
+                return Err(format!("no rule {idx} (run 'ento policy' for the numbers)"));
+            }
+            format!("Remove policy rule [{idx}] {}", fmt_rule(&rules.remove(idx)))
+        }
+        ["remove", ..] => return Err("policy remove requires <RULE_NUM>".into()),
+        [other, ..] => return Err(format!("unknown arg: {other} (run 'ento policy --help')")),
+    };
     let was = Record::Policy(state.policy.clone()).record_hash(RecordId::Policy);
     let now = now_unix();
     let body = EntryBody {
@@ -1380,7 +1418,7 @@ fn cmd_policy(opts: &GlobalOpts) -> Result<(), String> {
         changes: vec![Change::Put {
             id: RecordId::Policy,
             was: Some(was),
-            record: Record::Policy(Policy { rules: vec![] }),
+            record: Record::Policy(Policy { rules }),
         }],
     };
     finalize_admin_entry(
@@ -1391,7 +1429,7 @@ fn cmd_policy(opts: &GlobalOpts) -> Result<(), String> {
         opts,
         out_file.as_deref(),
         "entry",
-        "Clear all policy rules (default deny)".into(),
+        desc,
         None,
     )
 }
@@ -1436,11 +1474,11 @@ fn cmd_allow(opts: &GlobalOpts) -> Result<(), String> {
     let state = load_state(dir)?;
     let was = Record::Policy(state.policy.clone()).record_hash(RecordId::Policy);
     let mut new_pol = state.policy.clone();
-    new_pol.rules.push(Rule {
-        from: vec![from],
-        to: vec![to],
-        ports,
-    });
+    let rule = Rule { from: vec![from], to: vec![to], ports };
+    if new_pol.rules.contains(&rule) {
+        return Err("this rule exists already".into());
+    }
+    new_pol.rules.push(rule);
     let now = now_unix();
     let body = EntryBody {
         network: state.network,
@@ -1592,6 +1630,71 @@ fn cmd_route(opts: &GlobalOpts) -> Result<(), String> {
     let was = Record::Device(old_dev.clone()).record_hash(RecordId::Device(num));
     let mut new_dev = old_dev.clone();
     new_dev.routes = routes;
+
+    let now = now_unix();
+    let body = EntryBody {
+        network: state.network,
+        time: now,
+        expires: now + ENTRY_LIFETIME_SECS,
+        changes: vec![Change::Put {
+            id: RecordId::Device(num),
+            was: Some(was),
+            record: Record::Device(new_dev),
+        }],
+    };
+    finalize_admin_entry(
+        dir,
+        &state,
+        body,
+        &[],
+        opts,
+        out_file.as_deref(),
+        "entry",
+        desc,
+        None,
+    )
+}
+
+fn cmd_tag(opts: &GlobalOpts) -> Result<(), String> {
+    let dir = &opts.dir;
+    let args = &opts.rest;
+    let mut out_file: Option<PathBuf> = None;
+    let mut pos: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" => {
+                i += 1;
+                out_file = Some(PathBuf::from(args.get(i).ok_or("missing --out")?));
+            }
+            s => pos.push(s),
+        }
+        i += 1;
+    }
+
+    let (num, tags) = match pos[..] {
+        ["set", num, tags] => (num, parse_tags(tags)?),
+        ["clear", num] => (num, Vec::new()),
+        _ => return Err("tag requires 'set <DEVICE_NUM> <TAG,...>' or 'clear <DEVICE_NUM>'".into()),
+    };
+    if pos[0] == "set" && tags.is_empty() {
+        return Err("no tags given (use 'ento tag clear' to remove all)".into());
+    }
+    let num: u32 = num.parse().map_err(|_| "invalid DEVICE_NUM")?;
+    let names: Vec<&str> = tags.iter().map(|t| t.as_str()).collect();
+    let desc = match names[..] {
+        [] => format!("Clear tags of device #{num}"),
+        _ => format!("Set tags of device #{num} to {}", names.join(",")),
+    };
+
+    let state = load_state(dir)?;
+    let old_dev = state
+        .devices
+        .get(&num)
+        .ok_or_else(|| format!("device #{num} not found in ledger"))?;
+    let was = Record::Device(old_dev.clone()).record_hash(RecordId::Device(num));
+    let mut new_dev = old_dev.clone();
+    new_dev.tags = tags;
 
     let now = now_unix();
     let body = EntryBody {
