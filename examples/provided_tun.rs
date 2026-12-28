@@ -1,14 +1,21 @@
 //! Runs ento on a tunnel that it did not create, as inside an Android app. Used for lab tests.
 //!
-//! Usage: provided_tun STATE_DIR [EXIT_DEVICE_NUM]   (root, Linux, needs the `ip` command)
+//! Usage: provided_tun STATE_DIR join NAME INVITE   (joins, with keys that this program encrypts)
+//!        provided_tun STATE_DIR [NETWORK_NAME [DNS_SERVER [EXIT_DEVICE_NUM]]]
+//! Needs root, Linux and the `ip` command.
 
 use std::fs::OpenOptions;
 use std::io;
+use std::net::SocketAddr;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::Path;
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
-use ento::runtime::run_provided;
+use ento::host::Host;
+use ento::keys::KeyProtection;
+use ento::runtime::{run_join, run_provided};
 use ento::tun::TunRequest;
 
 const TUNSETIFF: libc::c_ulong = 0x4004_54ca;
@@ -40,20 +47,45 @@ fn create(name: &str, req: &TunRequest) -> io::Result<OwnedFd> {
     Ok(file.into())
 }
 
+struct System {
+    tunnels: AtomicU32,
+    dns: Vec<SocketAddr>,
+}
+
+impl Host for System {
+    fn create_tunnel(&self, req: &TunRequest) -> io::Result<OwnedFd> {
+        create(&format!("sys{}", self.tunnels.fetch_add(1, Ordering::SeqCst) + 1), req)
+    }
+
+    /// Stands for real encryption: enough to see that these bytes are stored, and read again.
+    fn seal(&self, secret: &[u8]) -> Result<Vec<u8>, String> {
+        Ok(secret.iter().map(|b| b ^ 0x55).collect())
+    }
+
+    fn unseal(&self, sealed: &[u8]) -> Result<Vec<u8>, String> {
+        self.seal(sealed)
+    }
+
+    fn dns_servers(&self) -> Vec<SocketAddr> {
+        self.dns.clone()
+    }
+}
+
 fn main() -> Result<(), String> {
-    let args: Vec<String> = std::env::args().collect();
-    let dir = args.get(1).ok_or("usage: provided_tun STATE_DIR [EXIT_DEVICE_NUM]")?;
-    let exit = args
-        .get(2)
-        .map(|n| n.parse().map_err(|_| "invalid device number"))
-        .transpose()?;
-    let mut count = 0;
-    run_provided(
-        Path::new(dir),
-        exit,
-        Box::new(move |req| {
-            count += 1;
-            create(&format!("sys{count}"), req)
-        }),
-    )
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let system = |dns: Option<&&str>| -> Result<Arc<dyn Host>, String> {
+        let dns = dns.map(|s| s.parse().map_err(|_| "invalid DNS server")).transpose()?;
+        Ok(Arc::new(System { tunnels: AtomicU32::new(0), dns: dns.into_iter().collect() }))
+    };
+    match args[..] {
+        [dir, "join", name, invite] => {
+            run_join(Path::new(dir), name, invite, &KeyProtection::App(system(None)?))
+        }
+        [dir, ref rest @ ..] => {
+            let exit = rest.get(2).map(|n| n.parse().map_err(|_| "invalid device number"));
+            run_provided(Path::new(dir), exit.transpose()?, rest.first().copied(), system(rest.get(1))?)
+        }
+        [] => Err("usage: provided_tun STATE_DIR ...".into()),
+    }
 }

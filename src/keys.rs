@@ -5,6 +5,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -16,8 +17,9 @@ use crate::codec::{Decode, Encode};
 use crate::crypto::{Hash, PublicKey, Signature, SigningKey};
 use crate::fido2::{Fido2KeyMeta, enroll_hmac_secret, unlock_hmac_secret};
 use crate::ledger::State;
-use crate::store::{DiskStore, atomic_write};
-use crate::tpm::unseal_device_keys;
+use crate::host::Host;
+use crate::store::{AppSealedDeviceKeys, DiskStore, NodeIdentity, atomic_write};
+use crate::tpm::{Tpm2, resolve_tpm_device, seal_device_keys, unseal_device_keys};
 use crate::types::{
     Change, Entry, EntryBody, KeySignature, Policy, Ports, Prefix, Record, RecordId, Root,
     Selector,
@@ -91,6 +93,46 @@ pub trait DeviceKeyBackend {
 pub struct DiskDeviceKeyBackend {
     store: DiskStore,
     tpm_device: Option<std::path::PathBuf>,
+    host: Option<Arc<dyn Host>>,
+}
+
+/// How the private keys of a new device are stored.
+pub enum KeyProtection<'a> {
+    /// As they are, in a file that only root can read. The TPM device is only for keys that an
+    /// earlier, unfinished join sealed.
+    None { tpm_device: Option<&'a Path> },
+    /// Sealed to this machine's TPM 2.0, optionally bound to PCR values.
+    Tpm { device: Option<&'a Path>, pcrs: &'a [u8] },
+    /// Encrypted by the app that ento runs inside.
+    App(Arc<dyn Host>),
+}
+
+impl KeyProtection<'_> {
+    /// Fails if this protection is not available here.
+    pub fn check(&self) -> Result<(), String> {
+        if let Self::Tpm { device, .. } = self {
+            Tpm2::open(&resolve_tpm_device(*device))?;
+        }
+        Ok(())
+    }
+
+    pub fn identity(
+        &self,
+        device_id: u32,
+        dev_sk: &SigningKey,
+        wg_priv: &[u8; 32],
+    ) -> Result<NodeIdentity, String> {
+        Ok(match self {
+            Self::None { .. } => NodeIdentity::plain(device_id, dev_sk, wg_priv),
+            Self::Tpm { device, pcrs } => {
+                NodeIdentity::sealed(device_id, seal_device_keys(*device, pcrs, dev_sk, wg_priv)?)
+            }
+            Self::App(host) => NodeIdentity::app_sealed(
+                device_id,
+                AppSealedDeviceKeys::seal(host.as_ref(), dev_sk, wg_priv)?,
+            ),
+        })
+    }
 }
 
 impl DiskDeviceKeyBackend {
@@ -98,11 +140,22 @@ impl DiskDeviceKeyBackend {
         Self {
             store,
             tpm_device: None,
+            host: None,
         }
     }
 
     pub fn with_tpm_device(store: DiskStore, tpm_device: Option<std::path::PathBuf>) -> Self {
-        Self { store, tpm_device }
+        Self { store, tpm_device, host: None }
+    }
+
+    /// Reads keys that were stored with this protection.
+    pub fn with_protection(store: DiskStore, protection: &KeyProtection) -> Self {
+        let (tpm_device, host) = match protection {
+            KeyProtection::None { tpm_device } => (*tpm_device, None),
+            KeyProtection::Tpm { device, .. } => (*device, None),
+            KeyProtection::App(host) => (None, Some(host.clone())),
+        };
+        Self { store, tpm_device: tpm_device.map(Path::to_path_buf), host }
     }
 }
 
@@ -119,6 +172,11 @@ impl DeviceKeyBackend for DiskDeviceKeyBackend {
         })?;
         if let Some(ref sealed) = ident.tpm_sealed {
             let (dev_sk, wg_priv) = unseal_device_keys(self.tpm_device.as_deref(), sealed)?;
+            return Ok((ident.device_id, dev_sk, wg_priv));
+        }
+        if let Some(ref sealed) = ident.app_sealed {
+            let host = self.host.as_deref().ok_or("only the app that created these device keys can use them")?;
+            let (dev_sk, wg_priv) = sealed.unseal(host)?;
             return Ok((ident.device_id, dev_sk, wg_priv));
         }
         let dev_sk = ident

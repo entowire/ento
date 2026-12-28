@@ -6,6 +6,7 @@ pub mod dns;
 pub mod fabric;
 pub mod fido2;
 pub mod filter;
+pub mod host;
 pub mod keys;
 pub mod ledger;
 pub mod limits;

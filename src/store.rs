@@ -7,9 +7,11 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 use crate::codec::{Decode, Decoder, Encode, Encoder};
 use crate::crypto::{Hash, SigningKey, x25519_public};
+use crate::host::Host;
 use crate::paxos::{AcceptorRecord, PaxosStore, ProposerRecord};
 use crate::psk::GenStore;
 use crate::tpm::TpmSealedDeviceKeys;
@@ -123,6 +125,66 @@ pub struct NodeIdentity {
     pub wg_priv_hex: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tpm_sealed: Option<TpmSealedDeviceKeys>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_sealed: Option<AppSealedDeviceKeys>,
+}
+
+/// Device keys that the app around ento encrypted with the device's own key storage.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSealedDeviceKeys {
+    pub key_hash_hex: String,
+    pub wg_pub_hex: String,
+    pub sealed_hex: String,
+}
+
+impl AppSealedDeviceKeys {
+    pub fn seal(host: &dyn Host, dev_sk: &SigningKey, wg_priv: &[u8; 32]) -> Result<Self, String> {
+        let sealed = Self {
+            key_hash_hex: hex::encode(dev_sk.public_key().key_hash()),
+            wg_pub_hex: hex::encode(x25519_public(wg_priv)),
+            sealed_hex: hex::encode(host.seal(&pack_device_keys(dev_sk, wg_priv))?),
+        };
+        // Never store keys that cannot be read again.
+        sealed.unseal(host)?;
+        Ok(sealed)
+    }
+
+    pub fn unseal(&self, host: &dyn Host) -> Result<(SigningKey, [u8; 32]), String> {
+        let blob = hex::decode(&self.sealed_hex).map_err(|_| "corrupted sealed_hex")?;
+        let plain = Zeroizing::new(host.unseal(&blob)?);
+        unpack_device_keys(&plain, &self.key_hash_hex, &self.wg_pub_hex)
+    }
+}
+
+/// The device's private keys as the bytes that get sealed.
+pub fn pack_device_keys(dev_sk: &SigningKey, wg_priv: &[u8; 32]) -> Zeroizing<Vec<u8>> {
+    let mut out = Zeroizing::new(Vec::with_capacity(96));
+    out.extend_from_slice(dev_sk.mldsa_seed());
+    out.extend_from_slice(dev_sk.ed25519_seed());
+    out.extend_from_slice(wg_priv);
+    out
+}
+
+/// The reverse of `pack_device_keys`; fails unless the keys match the stored public fingerprints.
+pub fn unpack_device_keys(
+    plain: &[u8],
+    key_hash_hex: &str,
+    wg_pub_hex: &str,
+) -> Result<(SigningKey, [u8; 32]), String> {
+    if plain.len() != 96 {
+        return Err("unsealed device key payload has unexpected length".into());
+    }
+    let part = |i: usize| -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(plain[i * 32..(i + 1) * 32].try_into().expect("32 bytes"))
+    };
+    let sk = SigningKey::from_raw_seeds(*part(0), *part(1));
+    let wg_priv = part(2);
+    if hex::encode(sk.public_key().key_hash()) != key_hash_hex
+        || hex::encode(x25519_public(&wg_priv)) != wg_pub_hex
+    {
+        return Err("unsealed device keys do not match stored public fingerprints".into());
+    }
+    Ok((sk, *wg_priv))
 }
 
 impl NodeIdentity {
@@ -132,6 +194,7 @@ impl NodeIdentity {
             device_key: Some(KeyPairSeed::from_signing_key(dev_sk)),
             wg_priv_hex: Some(hex::encode(wg_priv)),
             tpm_sealed: None,
+            app_sealed: None,
         }
     }
 
@@ -141,22 +204,40 @@ impl NodeIdentity {
             device_key: None,
             wg_priv_hex: None,
             tpm_sealed: Some(sealed),
+            app_sealed: None,
         }
+    }
+
+    pub fn app_sealed(device_id: u32, sealed: AppSealedDeviceKeys) -> Self {
+        Self {
+            device_id,
+            device_key: None,
+            wg_priv_hex: None,
+            tpm_sealed: None,
+            app_sealed: Some(sealed),
+        }
+    }
+
+    /// Whether the private keys are encrypted for this machine.
+    pub fn is_sealed(&self) -> bool {
+        self.tpm_sealed.is_some() || self.app_sealed.is_some()
     }
 
     pub fn wg_priv(&self) -> Result<[u8; 32], StoreError> {
         let hex_s = self
             .wg_priv_hex
             .as_deref()
-            .ok_or(StoreError::InvalidKey("wg_priv is TPM-sealed (unseal first)"))?;
+            .ok_or(StoreError::InvalidKey("wg_priv is sealed (unseal first)"))?;
         hex::decode(hex_s)?
             .try_into()
             .map_err(|_| StoreError::InvalidKey("wg_priv must be 32 bytes"))
     }
 
     pub fn wg_pub(&self) -> Result<[u8; 32], StoreError> {
-        if let Some(ref s) = self.tpm_sealed {
-            return hex::decode(&s.wg_pub_hex)?
+        let sealed = (self.tpm_sealed.as_ref().map(|s| &s.wg_pub_hex))
+            .or(self.app_sealed.as_ref().map(|s| &s.wg_pub_hex));
+        if let Some(wg_pub_hex) = sealed {
+            return hex::decode(wg_pub_hex)?
                 .try_into()
                 .map_err(|_| StoreError::InvalidKey("wg_pub must be 32 bytes"));
         }

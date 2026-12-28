@@ -6,12 +6,11 @@ use std::time::{Duration, Instant};
 use crate::blind_relay::BlindRelayClient;
 use crate::crypto::{Hash, SigningKey, derive_join_wg, generate_x25519, ula_ipv6};
 use crate::fabric::{FabricFrame, verify_deferred_node_auth, verify_node_auth_on_client};
-use crate::keys::{DeviceKeyBackend, DiskDeviceKeyBackend};
+use crate::keys::{DeviceKeyBackend, DiskDeviceKeyBackend, KeyProtection};
 use crate::ledger::{State, verify_join_pin};
 use crate::paxos::{PaxosNode, PaxosStore, SwitchResult, replay_chain};
 use crate::store::{DiskStore, NodeIdentity};
 use crate::tls::export_auth_binding;
-use crate::tpm::{Tpm2, resolve_tpm_device, seal_device_keys};
 use crate::tun::warn_ipv4_overlap;
 use crate::types::{
     Block, Certificate, Change, Device, EntryBody, HostPort, Invite, Label, Record, RecordId,
@@ -509,12 +508,12 @@ fn check_dir_writable(dir: &Path) -> Result<(), String> {
     }
 }
 
-fn print_join_success(my_num: u32, name: &str, state: &State, tpm_sealed: bool) {
+fn print_join_success(my_num: u32, name: &str, state: &State, sealed: bool) {
     let v4 = state.root.ipv4.ip_for_device(my_num);
     let v6 = ula_ipv6(&state.network, my_num);
     warn_ipv4_overlap(state.root.ipv4, None);
     println!("Joined network as device #{my_num} ({name}): {v4} / {v6}");
-    if tpm_sealed {
+    if sealed {
         println!("The device keys now work only on this machine.");
     }
 }
@@ -524,18 +523,14 @@ pub fn run_join(
     dir: &Path,
     name: &str,
     invite_url: &str,
-    use_tpm: bool,
-    tpm_pcrs: &[u8],
-    tpm_device: Option<&Path>,
+    protection: &KeyProtection,
 ) -> Result<(), String> {
     let label = Label::new(name).map_err(|e| format!("invalid device name: {e}"))?;
     let invite = Invite::from_url(invite_url).map_err(|e| format!("invalid invite URL: {e}"))?;
     let node_addr = resolve_host_port(&invite.node).map_err(|e| format!("resolve node: {e}"))?;
 
-    if use_tpm {
-        // Verify TPM device is accessible BEFORE contacting the node or consuming an invite.
-        let _ = Tpm2::open(&resolve_tpm_device(tpm_device))?;
-    }
+    // Before contacting the node or consuming an invite.
+    protection.check()?;
 
     let join_deadline = Instant::now() + Duration::from_secs(JOIN_TOTAL_TIMEOUT_SECS);
 
@@ -558,11 +553,8 @@ pub fn run_join(
             ));
         }
         // Unfinished join (device_id == 0): try resuming with our saved device keys first (section 3)!
-        let (_, dev_sk, dev_wg_priv) = DiskDeviceKeyBackend::with_tpm_device(
-            store.clone(),
-            tpm_device.map(Path::to_path_buf),
-        )
-        .load_device_keys()?;
+        let (_, dev_sk, dev_wg_priv) =
+            DiskDeviceKeyBackend::with_protection(store.clone(), protection).load_device_keys()?;
         let dev_wg_pub = *x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(dev_wg_priv)).as_bytes();
         let mut saved_chain = store.load_chain()?;
         if let Some((my_num, final_state)) = try_resume_committed_device(
@@ -576,7 +568,7 @@ pub fn run_join(
             node_addr,
             join_deadline,
         )? {
-            print_join_success(my_num, name, &final_state, ident.tpm_sealed.is_some());
+            print_join_success(my_num, name, &final_state, ident.is_sealed());
             return Ok(());
         }
         // Previous Submit wasn't committed yet: wait brief random jitter and retry with same keys
@@ -685,7 +677,7 @@ pub fn run_join(
                 .save_chain(&chain)
                 .map_err(|e| format!("save final chain: {e}"))?;
             let _ = store.set_last_current(now_unix());
-            print_join_success(my_num, name, &state, ident.tpm_sealed.is_some());
+            print_join_success(my_num, name, &state, ident.is_sealed());
             return Ok(());
         }
     }
@@ -706,12 +698,7 @@ pub fn run_join(
         None => {
             let dev_sk = SigningKey::generate();
             let (dev_wg_priv, dev_wg_pub) = generate_x25519();
-            let ident = if use_tpm {
-                let sealed = seal_device_keys(tpm_device, tpm_pcrs, &dev_sk, &dev_wg_priv)?;
-                NodeIdentity::sealed(0, sealed)
-            } else {
-                NodeIdentity::plain(0, &dev_sk, &dev_wg_priv)
-            };
+            let ident = protection.identity(0, &dev_sk, &dev_wg_priv)?;
             (ident, dev_sk, dev_wg_priv, dev_wg_pub)
         }
     };
@@ -783,7 +770,7 @@ pub fn run_join(
                     node_addr,
                     join_deadline,
                 )? {
-                    print_join_success(my_num, name, &final_state, ident.tpm_sealed.is_some());
+                    print_join_success(my_num, name, &final_state, ident.is_sealed());
                     return Ok(());
                 }
                 break;
@@ -891,7 +878,7 @@ pub fn run_join(
                     node_addr,
                     join_deadline,
                 )? {
-                    print_join_success(my_num, name, &final_state, ident.tpm_sealed.is_some());
+                    print_join_success(my_num, name, &final_state, ident.is_sealed());
                     return Ok(());
                 }
             }
@@ -911,7 +898,7 @@ pub fn run_join(
             node_addr,
             join_deadline,
         )? {
-            print_join_success(my_num, name, &final_state, ident.tpm_sealed.is_some());
+            print_join_success(my_num, name, &final_state, ident.is_sealed());
             return Ok(());
         }
     }
@@ -954,7 +941,7 @@ pub fn run_join(
                 let _ = store.set_last_current(now_unix());
 
                 sess.close_clean(&mut join_relay);
-                print_join_success(my_num, name, &final_state, ident.tpm_sealed.is_some());
+                print_join_success(my_num, name, &final_state, ident.is_sealed());
                 return Ok(());
             }
         }
@@ -974,7 +961,7 @@ pub fn run_join(
             node_addr,
             join_deadline,
         )? {
-            print_join_success(my_num, name, &final_state, ident.tpm_sealed.is_some());
+            print_join_success(my_num, name, &final_state, ident.is_sealed());
             return Ok(());
         }
         if Instant::now() >= join_deadline {

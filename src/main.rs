@@ -1,11 +1,13 @@
 use std::collections::BTreeSet;
 use std::env;
+use std::io::{self, IsTerminal};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process;
 
 use zeroize::Zeroize;
 
+use qrcodegen::{QrCode, QrCodeEcc};
 use ento::codec::{Decode, Encode};
 use ento::crypto::{
     Hash, PublicKey, SigningKey, derive_join_pin, derive_join_wg, generate_x25519, ula_ipv6,
@@ -13,14 +15,14 @@ use ento::crypto::{
 use ento::dns::domain_for_net;
 use ento::fido2::{Fido2DeviceEntry, discover_fido2_devices, get_device_info};
 use ento::keys::{
-    DeviceKeyBackend, DiskDeviceKeyBackend, EncryptedKeyFile, KeyRole, KeySigner, ProposalFile,
+    DeviceKeyBackend, DiskDeviceKeyBackend, EncryptedKeyFile, KeyProtection, KeyRole, KeySigner, ProposalFile,
     add_entry_signatures, format_utc, load_public_key_arg, obtain_changed_passphrase, obtain_passphrase,
     sign_entry_signers, summarize_entry_detailed, unlock_key, unlock_key_file, verify_proposal_before_sign,
 };
 use ento::ledger::State;
 use ento::paxos::{PaxosNode, PaxosStore, replay_chain};
 use ento::runtime::{
-    CtlRequest, DnsOptions, ctl_call, now_unix, run_blind_relay, run_join, run_node_use, run_up,
+    CtlRequest, DnsOptions, ctl_call, now_unix, run_blind_relay, run_join, run_node_use, run_up, status,
     sign_entry_ordered,
 };
 use ento::store::{DiskStore, NodeIdentity};
@@ -154,9 +156,13 @@ falls back to the main routing table once the TUN closes.",
 Show network height, devices, nodes, and active direct endpoints.
 
 Usage:
-  ento status",
+  ento status [--json]
+
+Options:
+  --json    Print everything as JSON, for scripts",
         "invite" => "\
 Create a one-time invite link for a new device (works from any joined device).
+A terminal also shows it as a QR code, for the phone app.
 
 Usage:
   ento invite --key ADMIN.KEY [options]
@@ -660,11 +666,35 @@ fn finalize_admin_entry(
         },
     )?;
     if let Some(url) = invite_url {
-        println!("{url}");
+        print_invite(&url);
     } else {
         println!("{msg}");
     }
     Ok(())
+}
+
+/// Prints an invite link, and in a terminal also its QR code for the phone app.
+fn print_invite(url: &str) {
+    println!("{url}");
+    if !io::stdout().is_terminal() {
+        return;
+    }
+    let Ok(code) = QrCode::encode_text(url, QrCodeEcc::Low) else {
+        return;
+    };
+    // Two rows of the code fit into one line; a border of 2 is enough for cameras.
+    let (from, to) = (-2, code.size() + 2);
+    for y in (from..to).step_by(2) {
+        let line: String = (from..to)
+            .map(|x| match (code.get_module(x, y), code.get_module(x, y + 1)) {
+                (true, true) => '█',
+                (true, false) => '▀',
+                (false, true) => '▄',
+                (false, false) => ' ',
+            })
+            .collect();
+        println!("\x1b[38;5;16;48;5;231m{line}\x1b[0m"); // black on white in every color scheme
+    }
 }
 
 /// Output cut short by its reader (`ento status | head -1`) ends the program quietly.
@@ -1295,22 +1325,24 @@ fn cmd_join(opts: &GlobalOpts) -> Result<(), String> {
     }
     let name = name.ok_or("join requires --name NAME")?;
     let url = url.ok_or("join requires ento://... invite URL")?;
-    run_join(
-        dir,
-        &name,
-        &url,
-        use_tpm,
-        &tpm_pcrs,
-        opts.tpm_device.as_deref(),
-    )
+    let tpm_device = opts.tpm_device.as_deref();
+    let protection = match use_tpm {
+        true => KeyProtection::Tpm { device: tpm_device, pcrs: &tpm_pcrs },
+        false => KeyProtection::None { tpm_device },
+    };
+    run_join(dir, &name, &url, &protection)
 }
 
 fn cmd_status(dir: &Path, args: &[String]) -> Result<(), String> {
-    if let Some(other) = args.first() {
+    let json = args.first().is_some_and(|a| a == "--json");
+    if let Some(other) = args.get(json as usize) {
         return Err(format!("unknown arg: {other} (run 'ento status --help')"));
     }
-    let msg = ctl_call(dir, &CtlRequest::Status)?;
-    println!("{msg}");
+    let status = status(dir)?;
+    match json {
+        true => println!("{}", serde_json::to_string_pretty(&status).map_err(|e| e.to_string())?),
+        false => println!("{status}"),
+    }
     Ok(())
 }
 
@@ -2188,7 +2220,7 @@ fn cmd_submit(opts: &GlobalOpts) -> Result<(), String> {
         },
     )?;
     if let Some(url) = prop.invite_url {
-        println!("{url}");
+        print_invite(&url);
     } else {
         println!("{msg}");
     }

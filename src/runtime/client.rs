@@ -291,6 +291,7 @@ impl Daemon {
             }
         }
 
+        let wait = self.sync_wait_secs();
         let mut drop_sess = false;
         if let Some((node_id, sess, connected_at)) = self.client_sess.as_mut() {
             let node_id = *node_id;
@@ -330,11 +331,11 @@ impl Daemon {
                             let _ = sess.send_frame(&FabricFrame::Sync {
                                 req,
                                 from: self.paxos.state.height + 1,
-                                wait: 2,
+                                wait,
                             });
                             sess.flush_tx();
                             self.client_sync_inflight =
-                                Some((req, Instant::now() + sess.sync_timeout(2)));
+                                Some((req, Instant::now() + sess.sync_timeout(wait as u64)));
                         }
                     } else if sess.connect_timed_out(connected_at) {
                         drop_sess = true;

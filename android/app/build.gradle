@@ -1,0 +1,51 @@
+// The app around android/native: a VpnService, one screen, and a QR code reader (ZXing's core,
+// which has no dependencies of its own). android/build.sh runs this.
+plugins {
+    id "com.android.application"
+}
+
+def env = System.getenv()
+
+android {
+    namespace "com.entowire.app"
+    compileSdk 36
+
+    defaultConfig {
+        applicationId "com.entowire.app"
+        minSdk 29
+        targetSdk 36
+        versionCode Integer.parseInt(env.getOrDefault("ENTO_VERSION_CODE", "1"))
+        versionName env.getOrDefault("ENTO_VERSION", "0.0.0")
+    }
+
+    sourceSets {
+        main {
+            jniLibs.srcDirs = [env.getOrDefault("ENTO_JNI_LIBS", "build/no-libs")]
+            assets.srcDirs = [env.getOrDefault("ENTO_ASSETS", "build/no-assets")]
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig null // android/build.sh signs
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError false
+    }
+}
+
+dependencies {
+    implementation "com.google.zxing:core:3.5.4"
+}

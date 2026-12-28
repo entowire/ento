@@ -1,6 +1,8 @@
-ento contains the following third-party crates. Their source is at https://crates.io/crates/NAME/VERSION.
+ento and its Android app contain the following third-party software. The source of the crates is at
+https://crates.io/crates/NAME/VERSION, and of ZXing (com.google.zxing) at https://github.com/zxing/zxing.
 
   aead 0.6.1: MIT OR Apache-2.0
+  android_system_properties 0.1.7: MIT OR Apache-2.0
   argon2 0.6.0: MIT OR Apache-2.0
   aws-lc-rs 1.18.1: ISC AND (Apache-2.0 OR ISC)
   aws-lc-sys 0.45.0: ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)
@@ -17,6 +19,7 @@ ento contains the following third-party crates. Their source is at https://crate
   chacha20poly1305 0.11.0: Apache-2.0 OR MIT
   cipher 0.5.3: MIT OR Apache-2.0
   cmov 0.5.4: Apache-2.0 OR MIT
+  com.google.zxing:core 3.5.4: Apache-2.0
   const-oid 0.10.3: Apache-2.0 OR MIT
   constant_time_eq 0.4.2: CC0-1.0 OR MIT-0 OR Apache-2.0
   cpufeatures 0.3.2: MIT OR Apache-2.0
@@ -46,10 +49,15 @@ ento contains the following third-party crates. Their source is at https://crate
   indenter 0.3.4: MIT OR Apache-2.0
   inout 0.2.6: MIT OR Apache-2.0
   itoa 1.0.19: MIT OR Apache-2.0
+  jni 0.22.5: MIT OR Apache-2.0
+  jni-macros 0.22.5: MIT OR Apache-2.0
+  jni-sys 0.4.1: MIT OR Apache-2.0
+  jni-sys-macros 0.4.1: MIT OR Apache-2.0
   keccak 0.2.4: Apache-2.0 OR MIT
   kem 0.3.0: Apache-2.0 OR MIT
   libc 0.2.192: MIT OR Apache-2.0
   lock_api 0.4.14: MIT OR Apache-2.0
+  log 0.4.35: MIT OR Apache-2.0
   managed 0.8.0: 0BSD
   memchr 2.8.4: Unlicense OR MIT
   memoffset 0.9.1: MIT
@@ -67,6 +75,7 @@ ento contains the following third-party crates. Their source is at https://crate
   pkcs8 0.11.0: Apache-2.0 OR MIT
   poly1305 0.9.1: Apache-2.0 OR MIT
   proc-macro2 1.0.111: MIT OR Apache-2.0
+  qrcodegen 1.8.0: MIT
   quote 1.0.47: MIT OR Apache-2.0
   rand 0.10.5: MIT OR Apache-2.0
   rand_core 0.10.1: MIT OR Apache-2.0
@@ -83,6 +92,8 @@ ento contains the following third-party crates. Their source is at https://crate
   sha3 0.12.0: MIT OR Apache-2.0
   shake 0.1.0: MIT OR Apache-2.0
   signature 3.0.0: Apache-2.0 OR MIT
+  simd_cesu8 1.2.1: Apache-2.0 OR MIT
+  simdutf8 0.1.5: MIT OR Apache-2.0
   smallvec 1.16.7: MIT OR Apache-2.0
   smoltcp 0.14.0: 0BSD
   spki 0.8.1: Apache-2.0 OR MIT
@@ -343,6 +354,47 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+====================================================================================================
+For android_system_properties 0.1.7:
+
+Copyright 2016 Nicolas Silva
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+====================================================================================================
+For android_system_properties 0.1.7:
+
+The MIT License (MIT)
+
+Copyright (c) 2013 Nicolas Silva
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
 For argon2 0.6.0, phc 0.6.1, spki 0.8.1:
@@ -955,7 +1007,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ====================================================================================================
-For bitflags 1.3.2, bitflags 2.13.2, cfg-if 1.0.5, curve25519-dalek-derive 0.1.1, either 1.19.0, eyre 0.6.14, hash32 0.3.1, heapless 0.9.4, lock_api 0.4.14, num-traits 0.2.19, once_cell 1.21.4, parking_lot 0.12.5, parking_lot_core 0.9.12, rustls 0.23.46, scopeguard 1.2.0, smallvec 1.16.7, stable_deref_trait 1.2.1:
+For bitflags 1.3.2, bitflags 2.13.2, cfg-if 1.0.5, curve25519-dalek-derive 0.1.1, either 1.19.0, eyre 0.6.14, hash32 0.3.1, heapless 0.9.4, lock_api 0.4.14, log 0.4.35, num-traits 0.2.19, once_cell 1.21.4, parking_lot 0.12.5, parking_lot_core 0.9.12, rustls 0.23.46, scopeguard 1.2.0, simd_cesu8 1.2.1, smallvec 1.16.7, stable_deref_trait 1.2.1:
 
 Apache License
                         Version 2.0, January 2004
@@ -1160,7 +1212,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ====================================================================================================
-For bitflags 1.3.2, bitflags 2.13.2, num-traits 0.2.19:
+For bitflags 1.3.2, bitflags 2.13.2, log 0.4.35, num-traits 0.2.19:
 
 Copyright (c) 2014 The Rust Project Developers
 
@@ -1425,7 +1477,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-For cmov 0.5.4, ctutils 0.4.9, zeroize 1.9.2:
+For cmov 0.5.4, com.google.zxing:core 3.5.4, ctutils 0.4.9, jni 0.22.5, jni-macros 0.22.5, jni-sys-macros 0.4.1, zeroize 1.9.2:
 
 Apache License
                            Version 2.0, January 2004
@@ -2103,7 +2155,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ====================================================================================================
-For curve25519-dalek-derive 0.1.1, eyre 0.6.14, indenter 0.3.4, itoa 1.0.19, once_cell 1.21.4, pin-project-lite 0.2.19, proc-macro2 1.0.111, quote 1.0.47, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157, syn 2.0.119, syn 3.0.10, thiserror 1.0.69, thiserror 2.0.24, thiserror-impl 1.0.69, thiserror-impl 2.0.24, unicode-ident 1.0.27, zmij 1.0.23:
+For curve25519-dalek-derive 0.1.1, eyre 0.6.14, indenter 0.3.4, itoa 1.0.19, once_cell 1.21.4, pin-project-lite 0.2.19, proc-macro2 1.0.111, quote 1.0.47, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157, simd_cesu8 1.2.1, syn 2.0.119, syn 3.0.10, thiserror 1.0.69, thiserror 2.0.24, thiserror-impl 1.0.69, thiserror-impl 2.0.24, unicode-ident 1.0.27, zmij 1.0.23:
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -3357,7 +3409,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-For hex 0.4.3:
+For hex 0.4.3, jni-sys 0.4.1:
 
 Apache License
                            Version 2.0, January 2004
@@ -3673,6 +3725,29 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+====================================================================================================
+For jni-sys 0.4.1:
+
+Copyright (c) 2015 The rust-jni-sys Developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ====================================================================================================
 For keccak 0.2.4, zeroize 1.9.2:
@@ -4129,7 +4204,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-For pin-project-lite 0.2.19:
+For pin-project-lite 0.2.19, simdutf8 0.1.5:
 
 Apache License
                            Version 2.0, January 2004
@@ -4336,6 +4411,30 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+====================================================================================================
+For qrcodegen 1.8.0:
+
+* QR Code generator library (Rust)
+ * 
+ * Copyright (c) Project Nayuki. (MIT License)
+ * https://www.nayuki.io/page/qr-code-generator-library
+ * 
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of
+ * this software and associated documentation files (the "Software"), to deal in
+ * the Software without restriction, including without limitation the rights to
+ * use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+ * the Software, and to permit persons to whom the Software is furnished to do so,
+ * subject to the following conditions:
+ * - The above copyright notice and this permission notice shall be included in
+ *   all copies or substantial portions of the Software.
+ * - The Software is provided "as is", without warranty of any kind, express or
+ *   implied, including but not limited to the warranties of merchantability,
+ *   fitness for a particular purpose and noninfringement. In no event shall the
+ *   authors or copyright holders be liable for any claim, damages or other
+ *   liability, whether in an action of contract, tort or otherwise, arising from,
+ *   out of or in connection with the Software or the use or other dealings in the
+ *   Software.
 
 ====================================================================================================
 For rand 0.10.5:
@@ -5557,6 +5656,29 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+====================================================================================================
+For simdutf8 0.1.5:
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ====================================================================================================
 For smallvec 1.16.7:

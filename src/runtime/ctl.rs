@@ -1,16 +1,7 @@
-use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-
-use crate::blind_relay::BlindRelayClient;
-use crate::crypto::ula_ipv6;
-use crate::direct::DirectManager;
-use crate::paxos::PaxosNode;
-use crate::store::DiskStore;
-use crate::types::HostPort;
-
-use super::format_prefix;
 
 /// Local control CLI IPC message over `DIR/ctl.sock`.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -79,48 +70,64 @@ pub(super) fn parse_ctl_request(stream: &mut UnixStream) -> Result<CtlRequest, S
     serde_json::from_slice::<CtlRequest>(&buf).map_err(|_| "bad json".to_string())
 }
 
-pub(super) fn format_status_response(
-    paxos: &PaxosNode<DiskStore>,
-    direct_mgr: &DirectManager,
-    blind_conns: &BTreeMap<HostPort, BlindRelayClient>,
-) -> CtlResponse {
-    let confirmed_relays: Vec<String> = blind_conns
-        .iter()
-        .filter(|(_, rc)| rc.is_confirmed())
-        .map(|(hp, _)| hp.format_uri())
-        .collect();
-    let relay_hdr = if confirmed_relays.is_empty() {
-        String::new()
-    } else {
-        format!(" blind_relays={}", confirmed_relays.join(","))
-    };
-    let mut lines = vec![format!(
-        "network={} height={} devices={} grants={}{relay_hdr}",
-        hex::encode(&paxos.state.network[..8]),
-        paxos.state.height,
-        paxos.state.devices.len(),
-        paxos.state.grants.len()
-    )];
-    for (&num, dev) in &paxos.state.devices {
-        let v4 = paxos.state.root.ipv4.ip_for_device(num);
-        let v6 = ula_ipv6(&paxos.state.network, num);
-        let is_n = paxos.state.root.nodes.iter().any(|n| n.device == num);
-        let direct_str = match direct_mgr.direct_endpoint(num) {
-            Some(ep) => format!(" [direct {ep}]"),
-            None => String::new(),
-        };
-        let route_str = if dev.routes.is_empty() {
-            String::new()
-        } else {
-            let rs: Vec<String> = dev.routes.iter().map(|r| format_prefix(r).0).collect();
-            format!(" [routes {}]", rs.join(","))
-        };
-        lines.push(format!(
-            "  #{num} {} {v4} {v6}{}{direct_str}{route_str}",
-            dev.name.as_str(),
-            if is_n { " [node]" } else { "" }
-        ));
-    }
-    CtlResponse::Ok { msg: lines.join("\n") }
+/// The network as this device sees it, for people and for apps.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Status {
+    pub network: String,
+    pub height: u64,
+    /// This device's number.
+    pub device: u32,
+    /// A node answers us, or this is a node.
+    pub connected: bool,
+    /// The ledger was too old for too long: no traffic until a majority of nodes answers.
+    pub stale: bool,
+    pub grants: usize,
+    pub blind_relays: Vec<String>,
+    pub devices: Vec<DeviceStatus>,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DeviceStatus {
+    pub number: u32,
+    pub name: String,
+    pub ipv4: Ipv4Addr,
+    pub ipv6: Ipv6Addr,
+    pub node: bool,
+    /// The policy lets us exchange something with it.
+    pub allowed: bool,
+    /// Where packets go to without a relay.
+    pub direct: Option<SocketAddr>,
+    pub routes: Vec<String>,
+}
+
+impl std::fmt::Display for Status {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let count = self.devices.len();
+        write!(
+            f,
+            "network={} height={} devices={count} grants={}",
+            self.network, self.height, self.grants
+        )?;
+        if !self.blind_relays.is_empty() {
+            write!(f, " blind_relays={}", self.blind_relays.join(","))?;
+        }
+        for d in &self.devices {
+            write!(f, "\n  #{} {} {} {}", d.number, d.name, d.ipv4, d.ipv6)?;
+            if d.node {
+                write!(f, " [node]")?;
+            }
+            if let Some(endpoint) = d.direct {
+                write!(f, " [direct {endpoint}]")?;
+            }
+            if !d.routes.is_empty() {
+                write!(f, " [routes {}]", d.routes.join(","))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The status of the running daemon for this state directory.
+pub fn status(dir: &Path) -> Result<Status, String> {
+    serde_json::from_str(&ctl_call(dir, &CtlRequest::Status)?).map_err(|e| e.to_string())
+}

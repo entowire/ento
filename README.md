@@ -8,11 +8,12 @@ There is no control server to trust: admins sign every change, a few of your own
 nodes) put the changes in order, and every device checks the signed ledger for itself.
 
 One static binary, `ento`, does all of it on Linux (amd64, arm64 and armv7), in userspace.
+[An app](#12-android) makes an Android phone a device of the network.
 The protocol is in [protocol/protocol.md](protocol/protocol.md), also at
 https://entowire.com/protocol. This is its reference implementation, in Rust.
 
 **Status: experimental.** It has been tested in labs and containers, not yet in daily use on many
-machines, and no one outside the project has audited it. There is no Android app yet.
+machines, and no one outside the project has audited it.
 
 Versions before 0.40 (0.8 and earlier, in Go) are a different protocol. They are retired and share no
 format with this one; their source is in this repository's history, at the tag `v0.8.34`.
@@ -63,7 +64,7 @@ ento -d ./other up
 Check the server with:
 
 ```sh
-ento -d ./net status
+ento -d ./net status         # --json for scripts
 ```
 
 Afterwards, move `admin.key` and `recovery.key` off the server.
@@ -233,7 +234,24 @@ The template uses `/var/lib/ento-%i`. Run `init` or `join` with `-d /var/lib/ent
 `packaging/container/` has an image with only the static binary, and a `compose.yaml` that puts the
 services of a project on the network as one device. See the `README.md` there.
 
-## 12. Building and testing
+## 12. Android
+From 0.42.0, a release has `ento-VERSION.apk` for Android 10 or later on 64-bit ARM phones. Open it on
+the phone to install it, and again for a newer version; Android itself only accepts an update with the
+same signing key.
+
+`ento invite` in a terminal also shows a QR code: scan it in the app, press Join, and allow the VPN. The
+app then shows the devices, and can send the phone's internet traffic through a device that is an exit.
+With a name for the network, such as `home`, the phone finds `laptop.home.internal`; it then asks ento
+about all names, and ento passes the others on to the phone's own DNS servers, also while an exit is in use.
+
+- The phone's device keys are encrypted with a key that stays in the phone's key storage, so they work
+  only there. They are not in backups.
+- The app is a device only: administration, nodes and exits stay on Linux.
+- To start ento with the phone, turn on "Always-on VPN" for it in Android's VPN settings.
+- Android runs one VPN at a time, so ento and another VPN app exclude each other.
+- With an exit in use, the phone's local network (such as a printer) is not reachable.
+
+## 13. Building and testing
 ```sh
 cargo build --release                       # needs a C compiler and cmake
 cargo test
@@ -246,11 +264,14 @@ namespaces or containers. `protocol/vectors/vectors.json` was written from the p
 by `check/make_vectors.py`, a second implementation of its encoding and ledger rules, so it also
 serves to test other implementations. `protocol/model/` has the TLA+ model of the ledger.
 
+`android/build.sh OUT.apk` builds the app: `android/native/` is ento as a library, `android/app/` the app
+around it. With `--debug` it also runs in the emulator.
+
 `packaging/release.sh` builds and signs a release and `packaging/publish.sh` publishes it.
 
-## 13. License
+## 14. License
 Copyright 2026 Marius David.
 
-- **Implementation:** GNU General Public License, version 3 or later (`GPL-3.0-or-later`). See `LICENSE`; `NOTICES` has the licenses of the crates it contains.
+- **Implementation:** GNU General Public License, version 3 or later (`GPL-3.0-or-later`). See `LICENSE`; `NOTICES` has the licenses of the software it contains.
 - **Protocol (`protocol/protocol.md`):** Creative Commons Attribution 4.0 International (`CC BY 4.0`).
 - **Test vectors and formal model:** `CC0 1.0` (public domain).

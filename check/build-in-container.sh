@@ -14,6 +14,6 @@ export CC_$u=clang AR_$u=ar "CFLAGS_$u=--target=${C%% *} --sysroot=$S $(echo "$C
 export CARGO_TARGET_${U}_LINKER=rust-lld CARGO_TARGET_${U}_RUSTFLAGS="-C target-feature=+crt-static -C link-self-contained=yes -C linker-flavor=ld.lld"
 export PATH=$PATH:$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-musl/bin
 fi
-mkdir /src; cp -r /in/Cargo.toml /in/Cargo.lock /in/src /src/; cd /src
+mkdir -p /src/android; cp -r /in/Cargo.toml /in/Cargo.lock /in/src /src/; cp -r /in/android/native /src/android/; cd /src
 cargo build -q --release --locked --target $T --bin ento
 cp target/$T/release/ento /out/$N; chown $2 /out/$N; echo "built $N"

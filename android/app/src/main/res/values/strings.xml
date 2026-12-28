@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="join_help">Run \"ento invite\" on a computer in your network. Then scan the QR code that it shows, or paste the ento:// link.</string>
+    <string name="scan">Scan QR code</string>
+    <string name="scan_hint">Point the camera at the invite\'s QR code.</string>
+    <string name="scan_no_camera">The camera is not available. Paste the invite link instead.</string>
+    <string name="scan_not_ento">This QR code is not an ento invite:</string>
+    <string name="invite">Invite link (ento://…)</string>
+    <string name="device_name">Name of this device</string>
+    <string name="network_name">Network name, such as home (optional)</string>
+    <string name="network_name_help">With a name for the network, its devices have names too: with \"home\", the device laptop is laptop.home.internal. The name is only for this phone. Leave it empty to use addresses only.</string>
+    <string name="join">Join</string>
+    <string name="joining">Joining…</string>
+    <string name="joined">Joined.</string>
+    <string name="invite_read">Invite read. Press Join to use it.</string>
+    <string name="invite_missing">Scan the invite or paste its link first.</string>
+    <string name="invite_while_joined">This phone is already in a network. Leave it first to use another invite.</string>
+    <string name="name_missing">Give this device a name with letters or digits.</string>
+    <string name="exit">Internet through</string>
+    <string name="exit_none">This phone\'s own connection</string>
+    <string name="exit_gone">%s (not available now)</string>
+    <string name="devices">Devices</string>
+    <string name="names">Names</string>
+    <string name="log">Log</string>
+    <string name="log_empty">Nothing yet.</string>
+    <string name="licenses">Licenses</string>
+    <string name="leave">Leave</string>
+    <string name="leave_title">Leave the network?</string>
+    <string name="leave_text">This phone forgets the network and its keys, and needs a new invite to come back. An admin should also remove the device from the network with \"ento revoke\".</string>
+    <string name="cancel">Cancel</string>
+    <string name="save">Save</string>
+    <string name="close">Close</string>
+    <string name="copied">Copied %s</string>
+    <string name="off">Off</string>
+    <string name="starting">Starting…</string>
+    <string name="stopping">Stopping…</string>
+    <string name="connecting">Connecting…</string>
+    <string name="unreachable">No node answers. The phone may be offline, or was removed from the network.</string>
+    <string name="connected">Connected</string>
+    <string name="stale">No contact with the network for too long. Traffic waits until it is back.</string>
+    <string name="not_joined">Not in a network</string>
+    <string name="vpn_refused">ento needs Android\'s permission for a VPN. Turn it on to be asked again.</string>
+    <string name="this_device">this phone</string>
+    <string name="direct">direct</string>
+    <string name="relayed">through a relay</string>
+    <string name="not_allowed">no access</string>
+</resources>

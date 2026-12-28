@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
 
 use crate::crypto::{SigningKey, x25519_public};
+use crate::store::{pack_device_keys, unpack_device_keys};
 
 pub const DEFAULT_TPM_DEVICE: &str = "/dev/tpmrm0";
 
@@ -622,10 +623,7 @@ pub fn seal_device_keys(
     kek.zeroize();
     let aead_key = LessSafeKey::new(unbound);
 
-    let mut plaintext = Vec::with_capacity(96 + 16);
-    plaintext.extend_from_slice(dev_sk.mldsa_seed());
-    plaintext.extend_from_slice(dev_sk.ed25519_seed());
-    plaintext.extend_from_slice(wg_priv);
+    let mut plaintext = pack_device_keys(dev_sk, wg_priv).to_vec();
 
     let aad = sealed_aad(&key_hash_hex, &wg_pub_hex, &sorted_pcrs);
     let nonce = Nonce::assume_unique_for_key(nonce_bytes);
@@ -718,29 +716,9 @@ fn unseal_device_keys_with_tpm(
     let plain = aead_key
         .open_in_place(nonce, Aad::from(aad.as_bytes()), &mut buf)
         .map_err(|_| "TPM unsealed key failed AEAD verification (corrupted identity.json)")?;
-    if plain.len() != 96 {
-        buf.zeroize();
-        return Err("unsealed device key payload has unexpected length".into());
-    }
-    let mut mldsa = [0u8; 32];
-    let mut ed25519 = [0u8; 32];
-    let mut wg_priv = [0u8; 32];
-    mldsa.copy_from_slice(&plain[..32]);
-    ed25519.copy_from_slice(&plain[32..64]);
-    wg_priv.copy_from_slice(&plain[64..96]);
+    let keys = unpack_device_keys(plain, &sealed.key_hash_hex, &sealed.wg_pub_hex);
     buf.zeroize();
-
-    let sk = SigningKey::from_raw_seeds(mldsa, ed25519);
-    mldsa.zeroize();
-    ed25519.zeroize();
-
-    if hex::encode(sk.public_key().key_hash()) != sealed.key_hash_hex
-        || hex::encode(x25519_public(&wg_priv)) != sealed.wg_pub_hex
-    {
-        wg_priv.zeroize();
-        return Err("unsealed device keys do not match stored public fingerprints".into());
-    }
-    Ok((sk, wg_priv))
+    keys
 }
 
 #[cfg(test)]

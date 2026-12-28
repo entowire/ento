@@ -4,19 +4,21 @@ mod join;
 mod names;
 mod node;
 mod relay;
+mod tunnel_dns;
 
-pub use ctl::{CtlRequest, CtlResponse, ctl_call};
+pub use ctl::{CtlRequest, CtlResponse, DeviceStatus, Status, ctl_call, status};
 pub use join::{run_join, run_node_use};
 pub use names::DnsOptions;
 pub use relay::{RelayConnLimits, run_blind_relay};
 
 use client::{PendingNodeUse, start_node_use_session};
-use ctl::{format_status_response, parse_ctl_request, write_ctl_response};
+use ctl::{parse_ctl_request, write_ctl_response};
 use node::{
     NodeServerSession, PeerNodeConn, PendingProposal, QueuedSubmit, SubmitReplyTarget,
     consumed_grant_of, paxos_msg_to_frame, send_to_peer_node,
 };
 use names::{DnsRuntime, setup_dns};
+use tunnel_dns::{TunnelDns, dns_address};
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Read, Write};
@@ -25,6 +27,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -43,7 +46,8 @@ use crate::fabric::{
     FabricFrame, FrameReader, PeerIdentity, build_auth, verify_node_auth_on_client,
 };
 use crate::filter::{PacketFilter, clamp_tcp_mss, compute_peers, ip_in_prefix, packet_dst_ip};
-use crate::keys::{DeviceKeyBackend, DiskDeviceKeyBackend};
+use crate::keys::{DeviceKeyBackend, DiskDeviceKeyBackend, KeyProtection};
+use crate::host::Host;
 use crate::ledger::State;
 use crate::limits::{RELAY_PACKET_DROP_QUEUE_BYTES, SESSION_MAX_QUEUED_TX_BYTES};
 use crate::paxos::{FreshnessTracker, PaxosNode};
@@ -51,7 +55,7 @@ use crate::psk::PskManager;
 use crate::store::DiskStore;
 use crate::tls::{build_client_config, build_server_config, export_auth_binding, export_reflex};
 use crate::tun::{
-    TunDevice, TunProvider, TunRequest, bind_udp, cleanup_exit_policy_routing, iface_exists, warn_ipv4_overlap,
+    TunDevice, TunRequest, bind_udp, cleanup_exit_policy_routing, iface_exists, warn_ipv4_overlap,
 };
 use crate::types::{
     Auth, Entry, EntryBody, HostPort, KeySignature, PeerPayload, Prefix, Via,
@@ -62,11 +66,13 @@ use crate::wg::{ControlNet, WG_DATA_MTU, WgEngine, WgEvent};
 enum TunSource<'a> {
     /// ento creates and configures an interface, with this name or the first free one.
     Kernel(Option<&'a str>),
-    /// The system creates it.
-    Provided(TunProvider),
+    /// The system creates it, for the app that ento runs inside. With a name for the network, its
+    /// devices have DNS names.
+    Provided { host: Arc<dyn Host>, name_as: Option<&'a str> },
 }
 
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+static NETWORK_CHANGED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn handle_stop_signal(_: libc::c_int) {
     STOP_REQUESTED.store(true, Ordering::SeqCst);
@@ -838,6 +844,9 @@ struct Daemon {
     last_net_check: Instant,
     last_local_cands: Vec<crate::types::IpPort>,
     dns: Option<DnsRuntime>,
+    tunnel_dns: Option<TunnelDns>,
+    last_tun_packet: Instant,
+    suspended: Duration,
     tun_buf: [u8; 2048],
     udp_buf: [u8; 2048],
     // Dropped last so the TUN interface and sockets close before the state lock is released.
@@ -896,8 +905,12 @@ impl Daemon {
 
         let store = DiskStore::open(dir).map_err(|e| format!("open store: {e}"))?;
         store.cleanup_stale_tmp_files();
+        let protection = match &tun_source {
+            TunSource::Kernel(_) => KeyProtection::None { tpm_device },
+            TunSource::Provided { host, .. } => KeyProtection::App(host.clone()),
+        };
         let (device_id, dev_sk, wg_priv) =
-            DiskDeviceKeyBackend::with_tpm_device(store.clone(), tpm_device.map(Path::to_path_buf))
+            DiskDeviceKeyBackend::with_protection(store.clone(), &protection)
                 .load_device_keys()
                 .map_err(|e| {
                     if e.contains("Permission denied") {
@@ -919,11 +932,15 @@ impl Daemon {
         let v6 = ula_ipv6(&paxos.state.network, device_id);
 
         let mut warned_routes: BTreeSet<(String, bool)> = BTreeSet::new();
+        let mut tunnel_dns = None;
         let mut tun = match tun_source {
             TunSource::Kernel(iface) => {
                 open_kernel_tun(iface, v4, paxos.state.root.ipv4, v6, active_exit.is_some())?
             }
-            TunSource::Provided(provider) => {
+            TunSource::Provided { host, name_as } => {
+                tunnel_dns = name_as
+                    .map(|label| TunnelDns::new(label, &paxos.state, host.clone()))
+                    .transpose()?;
                 let peers = compute_peers(&paxos.state, device_id);
                 let request = TunRequest {
                     v4,
@@ -933,8 +950,9 @@ impl Daemon {
                     mtu: WG_DATA_MTU,
                     routes: wanted_routes(&paxos.state, peers.iter(), "", &mut warned_routes),
                     default_route: active_exit.is_some(),
+                    dns: tunnel_dns.as_ref().map(|_| dns_address(&paxos.state.network)),
                 };
-                TunDevice::from_provider(request, provider)
+                TunDevice::from_host(request, host)
                     .map_err(|e| format!("tunnel not created: {e}"))?
             }
         };
@@ -1074,6 +1092,9 @@ impl Daemon {
             last_net_check: Instant::now(),
             last_local_cands,
             dns,
+            tunnel_dns,
+            last_tun_packet: Instant::now(),
+            suspended: time_suspended(),
             tun_buf: [0u8; 2048],
             udp_buf: [0u8; 2048],
             _lock_file,
@@ -1117,14 +1138,44 @@ impl Daemon {
         Ok(())
     }
 
+    fn status(&self, is_node: bool, now: i64) -> Status {
+        let state = &self.paxos.state;
+        let devices = state.devices.iter().map(|(&number, dev)| DeviceStatus {
+            number,
+            name: dev.name.as_str().to_string(),
+            ipv4: state.root.ipv4.ip_for_device(number),
+            ipv6: ula_ipv6(&state.network, number),
+            node: state.root.nodes.iter().any(|n| n.device == number),
+            allowed: number == self.device_id || self.peer_wg_by_id.contains_key(&number),
+            direct: self.direct_mgr.direct_endpoint(number),
+            routes: dev.routes.iter().map(|r| format_prefix(r).0).collect(),
+        });
+        Status {
+            network: hex::encode(&state.network[..8]),
+            height: state.height,
+            device: self.device_id,
+            connected: is_node
+                || self.client_sess.as_ref().is_some_and(|(_, s, _)| s.is_ready()),
+            stale: self.freshness.is_stale(now, state.root.max_stale),
+            grants: state.grants.len(),
+            blind_relays: (self.blind_conns.iter())
+                .filter(|(_, rc)| rc.is_confirmed())
+                .map(|(hp, _)| hp.format_uri())
+                .collect(),
+            devices: devices.collect(),
+        }
+    }
+
     // A. Local UNIX control socket (invite / policy / allow / revoke / add-node / status)
     fn handle_ctl_socket(&mut self, is_node: bool, now: i64, did_work: &mut bool) {
         if let Ok((mut stream, _)) = self.ctl_listener.accept() {
             *did_work = true;
             match parse_ctl_request(&mut stream) {
                 Ok(CtlRequest::Status) => {
-                    let resp =
-                        format_status_response(&self.paxos, &self.direct_mgr, &self.blind_conns);
+                    let resp = match serde_json::to_string(&self.status(is_node, now)) {
+                        Ok(msg) => CtlResponse::Ok { msg },
+                        Err(e) => CtlResponse::Err { msg: e.to_string() },
+                    };
                     write_ctl_response(stream, &resp);
                 }
                 Ok(CtlRequest::SubmitEntry { entry_hex }) => {
@@ -1588,11 +1639,18 @@ impl Daemon {
 
     // D. Trigger direct-path probes (immediately when due), watch network changes, and PSK offers
     fn pump_direct_and_psk(&mut self, is_node: bool, now: i64, my_blind: &Option<HostPort>) {
-        if self.last_net_check.elapsed() >= Duration::from_secs(1) {
+        // `Instant` stands still while the machine sleeps, but the other side's clocks do not.
+        let suspended = time_suspended();
+        let slept = suspended.saturating_sub(self.suspended) >= Duration::from_secs(10);
+        self.suspended = suspended;
+        // An app tells us about changes; asking for the addresses every second costs battery.
+        let check_every = Duration::from_secs(if self.tun.is_provided() { 30 } else { 1 });
+        let changed = NETWORK_CHANGED.swap(false, Ordering::SeqCst);
+        if slept || changed || self.last_net_check.elapsed() >= check_every {
             self.last_net_check = Instant::now();
             let cur_local_cands =
                 gather_local_candidates(self.data_udp_port, None, &self.tun.name);
-            if cur_local_cands != self.last_local_cands {
+            if slept || cur_local_cands != self.last_local_cands {
                 self.last_local_cands = cur_local_cands;
                 self.direct_mgr.on_network_change();
                 reconcile_os_routes(
@@ -1778,49 +1836,65 @@ impl Daemon {
         did_work: &mut bool,
     ) {
         let stale = self.freshness.is_stale(now, self.paxos.state.root.max_stale);
-        if !stale {
-            while let Ok(Some(n)) = self.tun.read_packet(&mut self.tun_buf) {
+        if let Some(dns) = self.tunnel_dns.as_mut() {
+            for reply in dns.take_replies() {
                 *did_work = true;
-                clamp_tcp_mss(&mut self.tun_buf[..n]);
-                if let Some(dst_ip) = packet_dst_ip(&self.tun_buf[..n]) {
-                    if let Some(dst_peer) = find_dst_peer(
-                        dst_ip,
-                        &self.paxos.state,
-                        &self.peer_wg_by_id,
-                        self.active_exit,
-                    ) {
-                        self.filter.record_outbound(dst_peer, &self.tun_buf[..n], now);
-                        if let Some(&wg_pub) = self.peer_wg_by_id.get(&dst_peer) {
-                            if let Some(wg_pkt) =
-                                self.data_wg.encapsulate(&wg_pub, &self.tun_buf[..n])
-                            {
-                                if let Some(ep) = self.direct_mgr.direct_endpoint(dst_peer) {
-                                    self.direct_mgr.record_direct_wg_tx(dst_peer);
-                                    let _ = self.data_udp.send_to(&wg_pkt, ep);
-                                } else {
-                                    let sent_blind = choose_blind_relay(
-                                        self.device_id,
+                let _ = self.tun.write_packet(&reply);
+            }
+        }
+        while let Ok(Some(n)) = self.tun.read_packet(&mut self.tun_buf) {
+            *did_work = true;
+            self.last_tun_packet = Instant::now();
+            if let Some(dns) = self.tunnel_dns.as_mut() {
+                if dns.is_for_us(&self.tun_buf[..n]) {
+                    if let Some(reply) = dns.handle(&self.tun_buf[..n], &self.paxos.state) {
+                        let _ = self.tun.write_packet(&reply);
+                    }
+                    continue;
+                }
+            }
+            if stale {
+                continue;
+            }
+            clamp_tcp_mss(&mut self.tun_buf[..n]);
+            if let Some(dst_ip) = packet_dst_ip(&self.tun_buf[..n]) {
+                if let Some(dst_peer) = find_dst_peer(
+                    dst_ip,
+                    &self.paxos.state,
+                    &self.peer_wg_by_id,
+                    self.active_exit,
+                ) {
+                    self.filter.record_outbound(dst_peer, &self.tun_buf[..n], now);
+                    if let Some(&wg_pub) = self.peer_wg_by_id.get(&dst_peer) {
+                        if let Some(wg_pkt) =
+                            self.data_wg.encapsulate(&wg_pub, &self.tun_buf[..n])
+                        {
+                            if let Some(ep) = self.direct_mgr.direct_endpoint(dst_peer) {
+                                self.direct_mgr.record_direct_wg_tx(dst_peer);
+                                let _ = self.data_udp.send_to(&wg_pkt, ep);
+                            } else {
+                                let sent_blind = choose_blind_relay(
+                                    self.device_id,
+                                    dst_peer,
+                                    my_blind.as_ref(),
+                                    self.peer_via.get(&dst_peer).and_then(|v| v.blind.as_ref()),
+                                )
+                                .and_then(|hp| self.blind_conns.get_mut(&hp))
+                                .filter(|rc| rc.is_confirmed())
+                                .is_some_and(|rc| {
+                                    rc.send_packet(2, wg_pub, wg_pkt.clone()).is_ok()
+                                });
+                                if !sent_blind {
+                                    send_relay_wg(
                                         dst_peer,
-                                        my_blind.as_ref(),
-                                        self.peer_via.get(&dst_peer).and_then(|v| v.blind.as_ref()),
-                                    )
-                                    .and_then(|hp| self.blind_conns.get_mut(&hp))
-                                    .filter(|rc| rc.is_confirmed())
-                                    .is_some_and(|rc| {
-                                        rc.send_packet(2, wg_pub, wg_pkt.clone()).is_ok()
-                                    });
-                                    if !sent_blind {
-                                        send_relay_wg(
-                                            dst_peer,
-                                            wg_pkt,
-                                            is_node,
-                                            self.device_id,
-                                            &mut self.node_sessions,
-                                            &mut self.peer_node_conns,
-                                            &mut self.client_sess,
-                                            self.node_ctrl_net.as_mut(),
-                                        );
-                                    }
+                                        wg_pkt,
+                                        is_node,
+                                        self.device_id,
+                                        &mut self.node_sessions,
+                                        &mut self.peer_node_conns,
+                                        &mut self.client_sess,
+                                        self.node_ctrl_net.as_mut(),
+                                    );
                                 }
                             }
                         }
@@ -1873,6 +1947,14 @@ impl Daemon {
 
     /// How long the idle loop may sleep: until the next control-connection TCP timer, at most 250 ms
     /// (the WireGuard timer cadence) and at least 1 ms.
+    /// How long a node may hold our `Sync` when it has nothing new. On a phone that sends nothing,
+    /// fewer packets matter more than noticing a dead node at once.
+    fn sync_wait_secs(&self) -> u16 {
+        let quiet = self.last_tun_packet.elapsed() >= Duration::from_secs(30);
+        if self.tun.is_provided() && quiet { 10 } else { 2 }
+    }
+
+    /// Longest wait for an event: a phone's processor should wake up rarely.
     fn idle_wait_ms(&mut self) -> i32 {
         let node_now_ms = self.start.elapsed().as_millis() as i64;
         let node = self
@@ -1885,7 +1967,7 @@ impl Daemon {
             .chain(self.peer_node_conns.values_mut().map(|c| &mut c.sess))
             .filter_map(|s| s.next_poll_ms())
             .chain(node)
-            .fold(250, u64::min)
+            .fold(if self.tun.is_provided() { 1000 } else { 250 }, u64::min)
             .max(1) as i32
     }
 
@@ -1900,6 +1982,9 @@ impl Daemon {
         }
         if let Some(fd) = self.dns.as_ref().and_then(|d| d.fd()) {
             pfds.push((fd, libc::POLLIN));
+        }
+        if let Some(ref dns) = self.tunnel_dns {
+            pfds.push((dns.fd(), libc::POLLIN));
         }
         if let Some(ref u) = self.node_ctrl_udp {
             pfds.push((u.as_raw_fd(), libc::POLLIN));
@@ -2067,23 +2152,41 @@ pub fn run_up(
     res
 }
 
-/// Run ento inside an app, on a tunnel that the system creates through `provider`.
+/// Run ento inside an app, on a tunnel that the system creates through `host`.
 /// Returns after `request_stop`. Only one network can run in a process.
 pub fn run_provided(
     dir: &Path,
     active_exit: Option<u32>,
-    provider: TunProvider,
+    name_as: Option<&str>,
+    host: Arc<dyn Host>,
 ) -> Result<(), String> {
     STOP_REQUESTED.store(false, Ordering::SeqCst);
-    let mut daemon = Daemon::start(dir, TunSource::Provided(provider), active_exit, None, None)?;
+    let source = TunSource::Provided { host, name_as };
+    let mut daemon = Daemon::start(dir, source, active_exit, None, None)?;
     let res = daemon.run();
     daemon.shutdown();
     res
 }
 
-/// Make the running `run_up` or `run_provided` return; it notices within 250 ms.
+/// Make the running `run_up` or `run_provided` return; it notices within a second.
 pub fn request_stop() {
     STOP_REQUESTED.store(true, Ordering::SeqCst);
+}
+
+/// Tell the running `run_provided` that the system moved to another network or address.
+pub fn network_changed() {
+    NETWORK_CHANGED.store(true, Ordering::SeqCst);
+}
+
+/// How long this machine has slept since it started.
+fn time_suspended() -> Duration {
+    let read = |clock| {
+        let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+        unsafe { libc::clock_gettime(clock, &mut t) };
+        Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+    };
+    let awake = read(libc::CLOCK_MONOTONIC);
+    read(libc::CLOCK_BOOTTIME).saturating_sub(awake)
 }
 
 fn find_dst_peer(

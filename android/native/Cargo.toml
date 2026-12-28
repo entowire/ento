@@ -1,0 +1,17 @@
+[package]
+name = "ento-android"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "ento as a library for its Android app"
+publish = false
+
+[lib]
+name = "ento_android"
+crate-type = ["cdylib"]
+
+[dependencies]
+ento = { path = "../.." }
+jni = { version = "0.22.5", default-features = false }
+libc = "0.2.192"
+serde_json = "1.0.151"

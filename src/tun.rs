@@ -4,7 +4,9 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::sync::Arc;
 
+use crate::host::Host;
 use crate::types::{Prefix, Prefix4};
 
 const IFF_TUN: libc::c_short = 0x0001;
@@ -82,15 +84,13 @@ pub struct TunRequest {
     pub routes: BTreeSet<(String, bool)>,
     /// All other traffic goes into the tunnel too, because an exit is in use.
     pub default_route: bool,
+    /// The DNS server for all names, an address inside the tunnel. Without it the system keeps its own.
+    pub dns: Option<Ipv6Addr>,
 }
-
-/// Creates a tunnel that matches the request and returns its packet file descriptor. Called again,
-/// for a replacement, when the routes change.
-pub type TunProvider = Box<dyn FnMut(&TunRequest) -> io::Result<OwnedFd> + Send>;
 
 struct Provided {
     request: TunRequest,
-    provider: TunProvider,
+    host: Arc<dyn Host>,
 }
 
 /// Userspace Linux TUN device (`/dev/net/tun`, `IFF_TUN | IFF_NO_PI`, non-blocking),
@@ -175,12 +175,12 @@ impl TunDevice {
     }
 
     /// Use a tunnel created and configured by the system instead of opening and configuring one.
-    pub fn from_provider(request: TunRequest, mut provider: TunProvider) -> io::Result<Self> {
-        let (name, file) = accept_provided_fd(provider(&request)?)?;
+    pub fn from_host(request: TunRequest, host: Arc<dyn Host>) -> io::Result<Self> {
+        let (name, file) = accept_provided_fd(host.create_tunnel(&request)?)?;
         Ok(Self {
             name,
             file,
-            provided: Some(Provided { request, provider }),
+            provided: Some(Provided { request, host }),
         })
     }
 
@@ -198,7 +198,7 @@ impl TunDevice {
             routes: routes.clone(),
             ..p.request.clone()
         };
-        let (name, file) = accept_provided_fd((p.provider)(&request)?)?;
+        let (name, file) = accept_provided_fd(p.host.create_tunnel(&request)?)?;
         p.request = request;
         self.name = name;
         self.file = file;
