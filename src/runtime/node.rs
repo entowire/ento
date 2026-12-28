@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Read, Write};
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::Ipv6Addr;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
@@ -19,17 +19,17 @@ use crate::paxos::{PaxosError, PaxosMessage, SwitchResult};
 use crate::psk::PskManager;
 use crate::store::DiskStore;
 use crate::tls::{export_auth_binding, export_reflex};
-use crate::tun::bind_udp;
 use crate::types::{Block, Certificate, Change, Entry, ErrorCode, HostPort, IpPort, RecordId};
 use crate::wg::{
     ControlNet, WG_DATA_MTU, WgEngine, WgEvent, control_any_node_ip, control_device_ip,
     control_joiner_ip,
 };
 
+use super::node_udp::{NodeUdp, UdpPath};
 use super::{
     ClientControlSession, CtlResponse, Daemon, OutboundAction, flush_tls_to_sock,
     handle_inbound_data_wg, handle_peer_payload, reconcile_data_peers, reconcile_os_routes,
-    resolve_host_port, send_peer_payload, send_relay_wg, write_ctl_response,
+    send_peer_payload, send_relay_wg, write_ctl_response,
 };
 
 pub(super) struct NodeServerSession {
@@ -320,7 +320,7 @@ fn sync_node_ctrl_peers(
     self_id: u32,
     cwg: &mut WgEngine,
     cnet: &mut ControlNet,
-    node_peer_udp: &mut BTreeMap<[u8; 32], SocketAddr>,
+    node_peer_udp: &mut BTreeMap<[u8; 32], UdpPath>,
     node_sessions: &mut [NodeServerSession],
     grace_grants: &BTreeMap<Hash, ([u8; 32], Instant)>,
 ) {
@@ -398,22 +398,19 @@ struct NodeTick {
 impl Daemon {
     // Dynamically initialize or tear down the node UDP server if Root.nodes membership changes
     pub(super) fn sync_node_role(&mut self, is_node: bool) -> Result<(), String> {
-        if is_node && self.node_ctrl_udp.is_none() {
+        let nodes = &self.paxos.state.root.nodes;
+        let port = nodes.iter().find(|n| n.device == self.device_id).map(|n| n.address.port());
+        // Also when an admin gave this node another port.
+        if let Some(port) = port
+            && self.node_ctrl_udp.as_ref().is_none_or(|u| u.port != port)
+        {
+            let udp = NodeUdp::bind(port).map_err(|e| format!("open UDP port {port}: {e}"))?;
+            println!("control UDP listening on port {port} (zero public TCP ports)");
+            self.node_ctrl_udp = Some(udp);
+        }
+        if is_node && self.node_ctrl_wg.is_none() {
             self.client_sess = None;
             self.client_sync_inflight = None;
-            let my_node = self
-                .paxos
-                .state
-                .root
-                .nodes
-                .iter()
-                .find(|n| n.device == self.device_id)
-                .unwrap();
-            let bind_addr = resolve_host_port(&my_node.address)
-                .map_err(|e| format!("resolve own node address: {e}"))?;
-            let udp = bind_udp(bind_addr, false)
-                .map_err(|e| format!("bind node UDP {bind_addr}: {e}"))?;
-            println!("control UDP listening on {bind_addr} (zero public TCP ports)");
             let mut cwg = WgEngine::new(self.wg_priv, WG_DATA_MTU);
             let my_ctrl_ip = control_device_ip(self.device_id);
             let any_ip = control_any_node_ip();
@@ -441,7 +438,6 @@ impl Daemon {
                     &self.tls_srv_cfg,
                 ));
             }
-            self.node_ctrl_udp = Some(udp);
             self.node_ctrl_wg = Some(cwg);
             self.node_ctrl_net = Some(cnet);
         } else if !is_node && self.node_ctrl_udp.is_some() {
@@ -586,31 +582,31 @@ impl Daemon {
         }
 
         loop {
-            match udp.recv_from(&mut self.udp_buf) {
-                Ok((n, src)) => {
+            match udp.recv(&mut self.udp_buf) {
+                Ok((n, path)) => {
                     *did_work = true;
                     // Address-query Probe (37 B, 0xE7) on the node's UDP port beside WireGuard (section 4.1)
                     if is_probe_or_pong(&self.udp_buf[..n]) {
                         if let Some(pong) =
-                            handle_node_reflex_probe(&self.udp_buf[..n], src, &self.node_reflex)
+                            handle_node_reflex_probe(&self.udp_buf[..n], path.remote, &self.node_reflex)
                         {
-                            let _ = udp.send_to(&pong, src);
+                            let _ = udp.send(&pong, &path);
                         }
                         continue;
                     }
-                    for ev in cwg.decapsulate_from(src, &self.udp_buf[..n]) {
+                    for ev in cwg.decapsulate_from(path.remote, &self.udp_buf[..n]) {
                         match ev {
                             WgEvent::Decrypted { peer_pub, ip_packet } => {
-                                self.node_peer_udp.insert(peer_pub, src);
+                                self.node_peer_udp.insert(peer_pub, path);
                                 cnet.inject_from_peer(&peer_pub, ip_packet);
                             }
                             WgEvent::Transmit { peer_pub, wg_packet } => {
-                                self.node_peer_udp.insert(peer_pub, src);
-                                let _ = udp.send_to(&wg_packet, src);
+                                self.node_peer_udp.insert(peer_pub, path);
+                                let _ = udp.send(&wg_packet, &path);
                             }
                             WgEvent::CookieReply { wg_packet } => {
                                 // Unauthenticated cookie reply: never update node_peer_udp!
-                                let _ = udp.send_to(&wg_packet, src);
+                                let _ = udp.send(&wg_packet, &path);
                             }
                         }
                     }
@@ -1579,8 +1575,8 @@ impl Daemon {
 
         for (peer, ip_pkt) in cnet.poll(now_ms) {
             if let Some(wg_pkt) = cwg.encapsulate(&peer, &ip_pkt) {
-                if let Some(&dst_udp) = self.node_peer_udp.get(&peer) {
-                    let _ = udp.send_to(&wg_pkt, dst_udp);
+                if let Some(path) = self.node_peer_udp.get(&peer) {
+                    let _ = udp.send(&wg_pkt, path);
                 } else if let Some(hp) = self.node_peer_relay.get(&peer) {
                     if let Some(rc) = self.blind_conns.get_mut(hp) {
                         if rc.is_confirmed() {
@@ -1594,8 +1590,8 @@ impl Daemon {
             self.last_node_wg_timers = Instant::now();
             for ev in cwg.update_timers() {
                 if let WgEvent::Transmit { peer_pub, wg_packet } = ev {
-                    if let Some(&dst_udp) = self.node_peer_udp.get(&peer_pub) {
-                        let _ = udp.send_to(&wg_packet, dst_udp);
+                    if let Some(path) = self.node_peer_udp.get(&peer_pub) {
+                        let _ = udp.send(&wg_packet, path);
                     } else if let Some(hp) = self.node_peer_relay.get(&peer_pub) {
                         if let Some(rc) = self.blind_conns.get_mut(hp) {
                             if rc.is_confirmed() {

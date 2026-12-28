@@ -1,9 +1,10 @@
 #!/bin/bash
 # Installs, upgrades and removes the deb and rpm packages in containers that run systemd.
-# Usage: packages.sh OLD_PACKAGE_DIR NEW_PACKAGE_DIR (x86-64 packages of two versions). Images are built once. Takes about 60 s.
+# Usage: packages.sh OLD_PACKAGE_DIR NEW_PACKAGE_DIR (x86-64 packages of two versions). Images are built once.
+# Debian, Ubuntu, Fedora, AlmaLinux and Rocky Linux, three at a time. Takes about 150 s.
 O=$(realpath $1); W=$(realpath $2); T=$(mktemp -d /tmp/entopkg.XXXX)
 APT='apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends systemd systemd-sysv iproute2 >/dev/null'
-DNF='dnf install -y -q --setopt=install_weak_deps=False systemd iproute >/dev/null'
+DNF='dnf install -y -q --setopt=install_weak_deps=False systemd iproute findutils >/dev/null'
 img() { docker image inspect entolab:pkg-$1 >/dev/null 2>&1 || printf 'FROM %s\nRUN %s\n' "$2" "$3" | docker build -q -t entolab:pkg-$1 - >/dev/null; }
 run() { local d=$1 t=$2 N=entopkg-$1 bad=0
 x() { docker exec -e ENTO_PASSPHRASE=lab $N "$@" 2>&1; }
@@ -44,6 +45,8 @@ is "keys kept" "$K" x sh -c 'sha256sum /var/lib/ento*/identity.json | sha256sum'
 if [ $t = deb ]; then o=$(x dpkg -P ento); echo "$o" | grep -q "NOT removed" && echo "ok    purge says where the keys are" || { echo "FAIL  purge: $o"; bad=1; }; is "keys kept after purge" "$K" x sh -c 'sha256sum /var/lib/ento*/identity.json | sha256sum'; fi
 ok "install again" x sh -c "$I /new/$P"; ok "old keys work" x sh -c 'systemctl start ento; sleep 1.5; ento status'
 [ $bad = 0 ] && echo "ALL OK $d"; docker rm -f $N >/dev/null; }
-img debian12 debian:12-slim "$APT" & img ubuntu22 ubuntu:22.04 "$APT" & img fedora fedora:41 "$DNF" & wait
-run debian12 deb >$T/debian12 & run ubuntu22 deb >$T/ubuntu22 & run fedora rpm >$T/fedora & wait
-for d in debian12 ubuntu22 fedora; do echo "== $d"; cat $T/$d; done; rm -rf $T
+img debian12 debian:12-slim "$APT" & img ubuntu22 ubuntu:22.04 "$APT" & img fedora44 fedora:44 "$DNF" & wait
+for v in 8 9 10; do img alma$v almalinux:$v "$DNF" & img rocky$v rockylinux/rockylinux:$v "$DNF" & done; wait
+for g in "debian12:deb ubuntu22:deb fedora44:rpm" "alma8:rpm alma9:rpm alma10:rpm" "rocky8:rpm rocky9:rpm rocky10:rpm"; do
+for d in $g; do run ${d%:*} ${d#*:} >$T/${d%:*} & done; wait
+for d in $g; do echo "== ${d%:*}"; cat $T/${d%:*}; done; done; rm -rf $T

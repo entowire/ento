@@ -3,6 +3,7 @@ mod ctl;
 mod join;
 mod names;
 mod node;
+mod node_udp;
 mod relay;
 mod tunnel_dns;
 
@@ -821,10 +822,10 @@ struct Daemon {
     pending_client_submits: BTreeMap<u32, (UnixStream, Instant)>,
     waiting_sync_submits: Vec<(UnixStream, u64, Instant)>,
     pending_node_use: Option<PendingNodeUse>,
-    node_ctrl_udp: Option<UdpSocket>,
+    node_ctrl_udp: Option<node_udp::NodeUdp>,
     node_ctrl_wg: Option<WgEngine>,
     node_ctrl_net: Option<ControlNet>,
-    node_peer_udp: BTreeMap<[u8; 32], SocketAddr>,
+    node_peer_udp: BTreeMap<[u8; 32], node_udp::UdpPath>,
     node_reflex: BTreeMap<[u8; 8], [u8; 32]>,
     node_sessions: Vec<NodeServerSession>,
     peer_node_conns: BTreeMap<u32, PeerNodeConn>,

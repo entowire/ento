@@ -20,7 +20,13 @@ format with this one; their source is in this repository's history, at the tag `
 
 Install it with `curl -fsSL https://entowire.com/dist/install.sh | sh`, or take a package or binary
 from `https://entowire.com/dist/VERSION/`, where `https://entowire.com/dist/latest.txt` names the
-newest version.
+newest version. There are packages for Debian and Ubuntu (`.deb`), and for Fedora, RHEL, AlmaLinux and
+Rocky Linux 8 or later (`.rpm`):
+
+```sh
+sudo dpkg -i ento_VERSION-1_amd64.deb            # or arm64, armhf
+sudo dnf install ./ento-VERSION-1.x86_64.rpm     # or aarch64
+```
 
 ### Signed releases
 From 0.41.0, `ento-VERSION.release` names every file of a release by its SHA-256 and is signed with a
@@ -158,8 +164,28 @@ ento admin keygen test.key --fido2
 
 Keep a second admin key.
 
-## 7. When nodes are lost
-Back up `chain.bin` regularly. Recommend three nodes when possible.
+## 7. Nodes
+Any Linux device can become a node later, while it runs, and a device again:
+
+```sh
+ento node add --key admin.key DEVICE_NUM HOST:7777    # numbers are in `ento status`
+ento node remove --key admin.key DEVICE_NUM
+```
+
+`HOST:7777` is where the other devices reach it. The node listens on that UDP port on all its addresses, so
+it can also be behind a router that forwards the port, under the same number. With firewalld, as on
+Fedora, RHEL, AlmaLinux and Rocky Linux, open the port first:
+
+```sh
+sudo firewall-cmd --permanent --add-port=7777/udp && sudo firewall-cmd --reload
+```
+
+Changes need more than half of the nodes, and devices stop passing traffic when they cannot reach that
+many for too long. So make nodes of machines that are always on, and go from one to three: two nodes are
+no better than one, because both must be up.
+
+### When nodes are lost
+Back up `chain.bin` regularly.
 
 After recovery, point the other devices at a current node:
 
