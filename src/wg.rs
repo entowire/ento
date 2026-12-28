@@ -231,21 +231,15 @@ impl WgEngine {
         let res = tunn.handle_incoming_packet(wg);
         match res {
             TunnResult::WriteToNetwork(reply) => {
+                // Our answer to an initiation does not confirm the new session: only the next packet does.
+                let confirmed = matches!(reply, WgKind::Data(_));
                 self.record_outbound_idx(&peer_pub, &reply);
                 events.push(WgEvent::Transmit {
                     peer_pub,
                     wg_packet: Packet::from(reply).to_vec(),
                 });
-                // Drain any packets queued while waiting for handshake completion.
-                let mtu = self.mtu;
-                if let Some(tunn) = self.peers.get_mut(&peer_pub) {
-                    let queued: Vec<WgKind> = tunn.get_queued_packets(|| mtu).collect();
-                    for out in queued {
-                        events.push(WgEvent::Transmit {
-                            peer_pub,
-                            wg_packet: Packet::from(out).to_vec(),
-                        });
-                    }
+                if confirmed {
+                    self.send_queued(peer_pub, &mut events);
                 }
             }
             TunnResult::WriteToTunnel(inner) => {
@@ -262,11 +256,30 @@ impl WgEngine {
                         ip_packet,
                     });
                 }
+                self.send_queued(peer_pub, &mut events);
             }
             TunnResult::Done | TunnResult::Err(_) => {}
         }
 
         events
+    }
+
+    /// Sends what waited for a session. Only to be called when there is a confirmed one: without it, this
+    /// would start another handshake and give up the one in progress. If both sides did that at once, they
+    /// could end up with sessions that the other does not have, and lose everything for 15 s.
+    fn send_queued(&mut self, peer_pub: [u8; 32], events: &mut Vec<WgEvent>) {
+        let mtu = self.mtu;
+        let Some(tunn) = self.peers.get_mut(&peer_pub) else {
+            return;
+        };
+        let queued: Vec<WgKind> = tunn.get_queued_packets(|| mtu).collect();
+        for out in queued {
+            self.record_outbound_idx(&peer_pub, &out);
+            events.push(WgEvent::Transmit {
+                peer_pub,
+                wg_packet: Packet::from(out).to_vec(),
+            });
+        }
     }
 
     /// Tick timers on all peers (keepalives, handshake retries, rekeys).
@@ -519,5 +532,57 @@ impl ControlNet {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Delivers packets until none is left; returns how many initiations there were and what each side got.
+    fn deliver(engines: &mut [WgEngine; 2], mut wire: VecDeque<(usize, Vec<u8>)>) -> (usize, [usize; 2]) {
+        let (mut initiations, mut received) = (0, [0, 0]);
+        while let Some((to, packet)) = wire.pop_front() {
+            initiations += (packet[0] == 1) as usize;
+            assert!(initiations <= 2, "answering a handshake started another one");
+            for event in engines[to].decapsulate(&packet) {
+                match event {
+                    WgEvent::Transmit { wg_packet, .. } => wire.push_back((1 - to, wg_packet)),
+                    WgEvent::Decrypted { .. } => received[to] += 1,
+                    WgEvent::CookieReply { .. } => panic!("unexpected cookie"),
+                }
+            }
+        }
+        (initiations, received)
+    }
+
+    /// Idle devices renew their session at the same moment, because their keepalives run in step. Each must
+    /// only answer the other's handshake: starting another one left them with sessions the other did not have.
+    #[test]
+    fn simultaneous_handshakes_end_with_sessions_that_both_have() {
+        let mut engines = [[7u8; 32], [9u8; 32]].map(|k| WgEngine::new(k, 1280));
+        let peer = [engines[1].public_key(), engines[0].public_key()];
+        for (engine, peer) in engines.iter_mut().zip(peer) {
+            engine.add_peer(peer, Some([1; 32]), Some(25));
+        }
+        let mut ip = vec![0u8; 32];
+        (ip[0], ip[3]) = (0x45, 32);
+        let first = engines[0].encapsulate(&peer[0], &ip).expect("a handshake");
+        assert_eq!(deliver(&mut engines, [(1, first)].into()), (1, [0, 1]));
+
+        // The session expires on both sides, and both have something to send.
+        let mut wire = VecDeque::new();
+        for i in [0, 1] {
+            engines[i].peers.get_mut(&peer[i]).unwrap().reset();
+            wire.push_back((1 - i, engines[i].encapsulate(&peer[i], &ip).expect("a handshake")));
+        }
+        assert_eq!(deliver(&mut engines, wire), (2, [1, 1]), "what waited arrives, once");
+        for i in [0, 1] {
+            let packet = engines[i].encapsulate(&peer[i], &ip).expect("a session");
+            assert_eq!(packet[0], 4);
+            let mut expected = [0, 0];
+            expected[1 - i] = 1;
+            assert_eq!(deliver(&mut engines, [(1 - i, packet)].into()), (0, expected));
+        }
     }
 }
