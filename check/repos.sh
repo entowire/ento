@@ -1,15 +1,14 @@
 #!/bin/bash
 # Installs and upgrades ento from the apt and dnf repositories that packaging/repos.sh makes, with throwaway
-# keys, in containers of ten systems, five at a time. Usage: repos.sh DIR_WITH_BINARIES (from build-static.sh)   Takes about 90 s.
+# keys, in containers of ten systems, five at a time. Usage: repos.sh DIR_WITH_BINARIES (from build-static.sh)   Takes about 160 s.
 # The first index is signed with one key and the next with the other. A changed index and one signed with an
 # unknown key must be refused.
 cd "$(dirname "$0")/.."; B=$(realpath $1); W=$(mktemp -d /tmp/entorepo.XXXX); IP=$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}'); PORT=8099
 trap 'kill $(cat $W/pids) 2>/dev/null; rm -rf $W' EXIT
-for k in 1 2 3; do ssh-keygen -q -t ed25519 -N '' -C '' -f $W/k$k; ssh-agent -a $W/ag$k | grep -oP 'PID=\K[0-9]+' >>$W/pids; SSH_AUTH_SOCK=$W/ag$k ssh-add -q $W/k$k
-ENTO_RELEASE_AGENTS=$W/ag$k packaging/openpgp.py cert $W/k$k.pub "lab key $k" 1766900000 >$W/k$k.asc; done; cat $W/k1.asc $W/k2.asc >$W/keys.asc
+for k in 1 2 3; do head -c 32 /dev/urandom | base64 >$W/k$k; ENTO_REPO_KEY=$(cat $W/k$k) packaging/openpgp.py cert "lab key $k" 1766900000 >$W/k$k.asc; done; cat $W/k1.asc $W/k2.asc >$W/keys.asc
 mkdir -p $W/www/{old,new,changed,unknown}
 make() { local d=$W/www/$1 v=$2 key=$3 certs=$4 a; mkdir -p $d/$v; for a in amd64: arm64:-aarch64 armv7:-armv7; do packaging/build-packages.sh --arch ${a%:*} --binary $B/ento${a#*:} --out $d/$v --version $v >/dev/null; done
-ENTO_RELEASE_AGENTS=$W/ag$key packaging/repos.sh $d $v $certs http://$IP:$PORT/now >$W/log 2>&1 || { cat $W/log; exit 1; }; }
+ENTO_REPO_KEY=$(cat $W/k$key) packaging/repos.sh $d $v $certs http://$IP:$PORT/now >$W/log 2>&1 || { cat $W/log; exit 1; }; }
 make old 0.1.0 1 $W/keys.asc & a=$!; make new 0.2.0 2 $W/keys.asc & b=$!; make unknown 0.3.0 3 $W/k3.asc & wait $a && wait $b && wait $! || exit 1
 cp -r $W/www/new/. $W/www/changed/; mv $W/www/changed/0.2.0 $W/www/changed/0.4.0
 sed -i 's/^Label: ento/Label: other/' $W/www/changed/dists/stable/InRelease; sed -i 's/<revision>.*</<revision>4000000000</' $W/www/changed/repodata/repomd.xml

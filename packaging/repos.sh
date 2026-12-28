@@ -1,7 +1,7 @@
 #!/bin/bash
 # Makes DIR, which holds the packages of a version in DIR/VERSION/, an apt and a dnf repository of that
 # version: DIR/dists/, DIR/repodata/, and ento.sources and ento.repo, which point a system at them. The
-# indexes are signed with a package key in the SSH agents of ENTO_RELEASE_AGENTS (packaging/openpgp.py).
+# indexes are signed with the key in ENTO_REPO_KEY (packaging/openpgp.py).
 # The packages stay where they are; the signed indexes hold their SHA-256.
 # Usage: packaging/repos.sh DIR VERSION [CERTIFICATES] [URL]   (needs apt-ftparchive and Docker)
 set -euo pipefail
