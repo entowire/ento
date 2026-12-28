@@ -207,8 +207,12 @@ Fedora, RHEL, AlmaLinux and Rocky Linux, open the port first:
 sudo firewall-cmd --permanent --add-port=7777/udp && sudo firewall-cmd --reload
 ```
 
-Changes need more than half of the nodes, and devices stop passing traffic when they cannot reach that
-many for too long. So make nodes of machines that are always on, and go from one to three: two nodes are
+`ento node add` then waits for the new node and tells you if it does not answer. `ento status` marks such a
+node with `no answer`.
+
+Changes need more than half of the nodes. Every device regularly asks all of them whether its ledger is
+current, and stops passing traffic after an hour without an answer from more than half. `ento status` warns
+half an hour before. So make nodes of machines that are always on, and go from one to three: two nodes are
 no better than one, because both must be up.
 
 ### When nodes are lost

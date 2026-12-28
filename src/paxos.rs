@@ -872,6 +872,11 @@ impl FreshnessTracker {
         self.acks.clear();
     }
 
+    /// When we asked `node` for the last time that it confirmed our state.
+    pub fn answered(&self, node: u32) -> Option<i64> {
+        self.acks.get(&node).copied()
+    }
+
     /// Record a node's reply (or self-check for a node).
     /// Returns `true` if a majority confirmed freshness and `last_current` was updated.
     pub fn record_reply(

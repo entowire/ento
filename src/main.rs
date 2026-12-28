@@ -1794,7 +1794,36 @@ fn cmd_add_node(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
         "entry",
         format!("Add consensus node {} at {}", device_text(&state, num), pos[1]),
         None,
-    )
+    )?;
+    if out_file.is_none() {
+        check_new_node(&opts.dir, num, pos[1]);
+    }
+    Ok(())
+}
+
+/// A node that nobody reaches counts in every majority, but never answers. Say so at once.
+fn check_new_node(dir: &Path, num: u32, address: &str) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut is_node = false;
+    while std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let Ok(status) = ento::runtime::status(dir) else { return };
+        if status.device == num {
+            return;
+        }
+        let Some(node) = status.devices.iter().find(|d| d.number == num && d.node) else { continue };
+        if node.answers == Some(true) {
+            println!("The new node answers at {address}");
+            return;
+        }
+        is_node = true;
+    }
+    if is_node {
+        eprintln!(
+            "Warning: the new node does not answer at {address}. Let UDP to that port through its firewall and \
+             router, or take it out again: ento node remove {num}"
+        );
+    }
 }
 
 fn cmd_remove_node(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {

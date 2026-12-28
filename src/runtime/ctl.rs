@@ -81,6 +81,9 @@ pub struct Status {
     pub connected: bool,
     /// The ledger was too old for too long: no traffic until a majority of nodes answers.
     pub stale: bool,
+    /// Seconds since more than half of the nodes confirmed the ledger, and how many are allowed.
+    pub confirmed: i64,
+    pub max_stale: i64,
     pub grants: usize,
     pub blind_relays: Vec<String>,
     pub devices: Vec<DeviceStatus>,
@@ -95,6 +98,8 @@ pub struct DeviceStatus {
     pub ipv6: Option<Ipv6Addr>,
     pub tags: Vec<String>,
     pub node: bool,
+    /// For a node: whether it answered us when we last asked, if we did.
+    pub answers: Option<bool>,
     /// The policy lets us exchange something with it.
     pub allowed: bool,
     /// Where packets go to without a relay.
@@ -119,7 +124,8 @@ impl std::fmt::Display for Status {
                 write!(f, " {ipv6}")?;
             }
             if d.node {
-                write!(f, " [node]")?;
+                let silent = d.answers == Some(false);
+                write!(f, " [node{}]", if silent { ", no answer" } else { "" })?;
             }
             if let Some(endpoint) = d.direct {
                 write!(f, " [direct {endpoint}]")?;
@@ -130,6 +136,19 @@ impl std::fmt::Display for Status {
             if !d.routes.is_empty() {
                 write!(f, " [routes {}]", d.routes.join(","))?;
             }
+        }
+        if self.stale {
+            write!(
+                f,
+                "\nNo traffic: more than half of the nodes have to confirm the ledger, and did not for {} min.",
+                self.max_stale / 60
+            )?;
+        } else if self.confirmed > self.max_stale / 2 {
+            write!(
+                f,
+                "\nWarning: too few nodes answer. Traffic stops in {} min.",
+                (self.max_stale - self.confirmed) / 60
+            )?;
         }
         Ok(())
     }

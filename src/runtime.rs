@@ -4,6 +4,7 @@ mod join;
 mod names;
 mod node;
 mod node_udp;
+mod other_nodes;
 mod relay;
 mod tunnel_dns;
 
@@ -12,6 +13,7 @@ pub use join::{run_join, run_node_use};
 pub use names::DnsOptions;
 pub use relay::{RelayConnLimits, run_blind_relay};
 
+use other_nodes::OtherNode;
 use client::{PendingNodeUse, start_node_use_session};
 use ctl::{parse_ctl_request, write_ctl_response};
 use node::{
@@ -45,7 +47,7 @@ use crate::direct::{
     is_probe_or_pong, is_valid_via,
 };
 use crate::fabric::{
-    FabricFrame, FrameReader, PeerIdentity, build_auth, verify_node_auth_on_client,
+    FabricFrame, FrameReader, build_auth, verify_node_auth_on_client,
 };
 use crate::filter::{PacketFilter, clamp_tcp_mss, compute_peers, ip_in_prefix, packet_dst_ip};
 use crate::keys::{DeviceKeyBackend, DiskDeviceKeyBackend, KeyProtection};
@@ -766,6 +768,14 @@ impl ClientControlSession {
         Ok(rk)
     }
 
+    /// Say goodbye without waiting. If that gets lost, the node drops the session after a while.
+    fn close_quickly(&mut self) {
+        self.tls.send_close_notify();
+        self.flush_tx_via(None);
+        self.net.socket_mut(self.sock).close();
+        self.flush_tx_via(None);
+    }
+
     /// Send TLS close_notify + TCP FIN and flush briefly so the node frees the session right away.
     fn close_clean(&mut self, blind: &mut Option<BlindRelayClient>) {
         self.tls.send_close_notify();
@@ -839,6 +849,10 @@ struct Daemon {
     client_sess: Option<(u32, ClientControlSession, Instant)>,
     client_sync_inflight: Option<(u32, Instant)>,
     client_node_idx: usize,
+    other_nodes: BTreeMap<u32, OtherNode>,
+    other_node_retry: BTreeMap<u32, Instant>,
+    /// Nodes that did not answer when we last tried.
+    silent_nodes: BTreeSet<u32>,
     last_psk_poll: Instant,
     last_direct_poll: Instant,
     last_timer_tick: Instant,
@@ -1087,6 +1101,9 @@ impl Daemon {
             client_sess: None,
             client_sync_inflight: None,
             client_node_idx: 0,
+            other_nodes: BTreeMap::new(),
+            other_node_retry: BTreeMap::new(),
+            silent_nodes: BTreeSet::new(),
             last_psk_poll: Instant::now(),
             last_direct_poll: Instant::now(),
             last_timer_tick: Instant::now(),
@@ -1122,9 +1139,11 @@ impl Daemon {
             let my_blind = self.pump_blind_relays(is_node, now, &mut did_work);
 
             if is_node {
+                self.other_nodes.clear();
                 self.pump_node_control(now, now_ms, &my_blind, &mut did_work);
             } else {
                 self.pump_client_control(now, &my_blind, &mut did_work);
+                self.pump_other_nodes(now, &my_blind, &mut did_work);
             }
 
             self.pump_client_submit_waiters();
@@ -1150,6 +1169,11 @@ impl Daemon {
                 .then(|| ula_ipv6(&state.network, number)),
             tags: dev.tags.iter().map(|t| t.as_str().to_string()).collect(),
             node: state.root.nodes.iter().any(|n| n.device == number),
+            answers: if self.silent_nodes.contains(&number) {
+                Some(false)
+            } else {
+                self.freshness.answered(number).map(|_| true)
+            },
             allowed: number == self.device_id || self.peer_wg_by_id.contains_key(&number),
             direct: self.direct_mgr.direct_endpoint(number),
             routes: dev.routes.iter().map(|r| format_prefix(r).0).collect(),
@@ -1161,6 +1185,8 @@ impl Daemon {
             connected: is_node
                 || self.client_sess.as_ref().is_some_and(|(_, s, _)| s.is_ready()),
             stale: self.freshness.is_stale(now, state.root.max_stale),
+            confirmed: now - self.freshness.last_current,
+            max_stale: state.root.max_stale.into(),
             grants: state.grants.len(),
             blind_relays: (self.blind_conns.iter())
                 .filter(|(_, rc)| rc.is_confirmed())
@@ -1497,16 +1523,19 @@ impl Daemon {
                                         if let (Some(cwg), Some(cnet)) =
                                             (&mut self.node_ctrl_wg, &mut self.node_ctrl_net)
                                         {
+                                            // Answer the way the last valid packet came (section 4.1)
                                             for ev in cwg.decapsulate(&rp.packet) {
                                                 match ev {
                                                     WgEvent::Decrypted { peer_pub, ip_packet } => {
                                                         self.node_peer_relay
                                                             .insert(peer_pub, hp.clone());
+                                                        self.node_peer_udp.remove(&peer_pub);
                                                         cnet.inject_from_peer(&peer_pub, ip_packet);
                                                     }
                                                     WgEvent::Transmit { peer_pub, wg_packet } => {
                                                         self.node_peer_relay
                                                             .insert(peer_pub, hp.clone());
+                                                        self.node_peer_udp.remove(&peer_pub);
                                                         let _ =
                                                             rc.send_packet(1, peer_pub, wg_packet);
                                                     }
@@ -1518,6 +1547,10 @@ impl Daemon {
                                 } else if let Some((_, sess, _)) = self.client_sess.as_mut() {
                                     if sess.node_wg == rp.peer {
                                         sess.inject_blind_control_wg(&rp.packet, rc);
+                                    } else if let Some(o) = (self.other_nodes.values_mut())
+                                        .find(|o| o.sess.node_wg == rp.peer)
+                                    {
+                                        o.sess.inject_blind_control_wg(&rp.packet, rc);
                                     }
                                 }
                             }
@@ -1720,6 +1753,7 @@ impl Daemon {
                     self.direct_mgr.on_network_change();
                     self.client_sess = None;
                     self.client_sync_inflight = None;
+                    self.other_nodes.clear();
                     self.direct_mgr.clear_reflex_session();
                     for (_, (stream, _)) in std::mem::take(&mut self.pending_client_submits) {
                         write_ctl_response(
@@ -1904,16 +1938,7 @@ impl Daemon {
                                     rc.send_packet(2, wg_pub, wg_pkt.clone()).is_ok()
                                 });
                                 if !sent_blind {
-                                    send_relay_wg(
-                                        dst_peer,
-                                        wg_pkt,
-                                        is_node,
-                                        self.device_id,
-                                        &mut self.node_sessions,
-                                        &mut self.peer_node_conns,
-                                        &mut self.client_sess,
-                                        self.node_ctrl_net.as_mut(),
-                                    );
+                                    self.relay_wg(dst_peer, wg_pkt, is_node);
                                 }
                             }
                         }
@@ -1954,16 +1979,7 @@ impl Daemon {
                                 rc.send_packet(2, peer_pub, wg_packet.clone()).is_ok()
                             });
                             if !sent_blind {
-                                send_relay_wg(
-                                    pid,
-                                    wg_packet,
-                                    is_node,
-                                    self.device_id,
-                                    &mut self.node_sessions,
-                                    &mut self.peer_node_conns,
-                                    &mut self.client_sess,
-                                    self.node_ctrl_net.as_mut(),
-                                );
+                                self.relay_wg(pid, wg_packet, is_node);
                             }
                         }
                     }
@@ -1992,6 +2008,7 @@ impl Daemon {
             .iter_mut()
             .map(|(_, s, _)| s)
             .chain(self.peer_node_conns.values_mut().map(|c| &mut c.sess))
+            .chain(self.other_nodes.values_mut().map(|o| &mut o.sess))
             .filter_map(|s| s.next_poll_ms())
             .chain(node)
             .fold(if self.tun.is_provided() { 1000 } else { 250 }, u64::min)
@@ -2030,6 +2047,9 @@ impl Daemon {
         for c in self.peer_node_conns.values() {
             pfds.push((c.sess.raw_fd(), libc::POLLIN));
         }
+        for o in self.other_nodes.values() {
+            pfds.push((o.sess.raw_fd(), libc::POLLIN));
+        }
         for rc in self.blind_conns.values() {
             let mut ev = libc::POLLIN;
             if rc.wants_write() {
@@ -2056,6 +2076,9 @@ impl Daemon {
                 .peer_node_conns
                 .values()
                 .any(|c| c.sess.needs_fast_poll())
+            // Not while the node is silent: it may stay so.
+            || (self.other_nodes.values())
+                .any(|o| o.sess.udp_rx_count > 0 && o.sess.needs_fast_poll())
             || self.node_sessions.iter().any(|s| {
                 s.tls.wants_write()
                     || s.tls_tx_off < s.tls_tx_buf.len()
@@ -2420,11 +2443,9 @@ fn send_peer_payload(
 ) -> SendPeerResult {
     let bytes = payload.to_bytes();
     if is_node {
-        for s in node_sessions.iter_mut() {
-            if matches!(s.peer, Some(PeerIdentity::Device { device, .. }) if device == to) {
-                s.write_frame(&FabricFrame::Deliver { from: from_id, payload: bytes.clone() });
-                return SendPeerResult::Sent;
-            }
+        if let Some(s) = node::main_session_of(node_sessions, to) {
+            s.write_frame(&FabricFrame::Deliver { from: from_id, payload: bytes.clone() });
+            return SendPeerResult::Sent;
         }
         if let Some(conn) = peer_node_conns.get_mut(&to) {
             if conn.sess.is_ready() {
@@ -2469,41 +2490,36 @@ fn send_peer_payload(
     }
 }
 
+/// `relay_node`: the node to go through, if it is not the one we are connected to.
+#[allow(clippy::too_many_arguments)]
 fn send_relay_wg(
     to: u32,
     packet: Vec<u8>,
     is_node: bool,
     from_id: u32,
+    relay_node: Option<u32>,
     node_sessions: &mut [NodeServerSession],
     peer_node_conns: &mut BTreeMap<u32, PeerNodeConn>,
     client_sess: &mut Option<(u32, ClientControlSession, Instant)>,
+    other_nodes: &mut BTreeMap<u32, OtherNode>,
     cnet: Option<&mut ControlNet>,
 ) {
-    if is_node {
-        for s in node_sessions.iter_mut() {
-            if matches!(s.peer, Some(PeerIdentity::Device { device, .. }) if device == to) {
-                let sq = cnet.map(|c| c.socket_mut(s.sock).send_queue()).unwrap_or(0);
-                s.write_relay_frame(
-                    &FabricFrame::Relay { peer: from_id, packet: packet.clone() },
-                    sq,
-                );
-                return;
-            }
+    let sess = if is_node {
+        if let Some(s) = node::session_of(node_sessions, to) {
+            let sq = cnet.map(|c| c.socket_mut(s.sock).send_queue()).unwrap_or(0);
+            s.write_relay_frame(&FabricFrame::Relay { peer: from_id, packet }, sq);
+            return;
         }
-        if let Some(conn) = peer_node_conns.get_mut(&to) {
-            if conn.sess.is_ready() {
-                conn.sess.send_relay_frame(&FabricFrame::Relay {
-                    peer: from_id,
-                    packet,
-                });
-                conn.sess.flush_tx();
-            }
-        }
-    } else if let Some((_, sess, _)) = client_sess {
-        if sess.is_ready() {
-            sess.send_relay_frame(&FabricFrame::Relay { peer: to, packet });
-            sess.flush_tx();
-        }
+        // A frame on a session that we opened names the device it is for.
+        let through = if peer_node_conns.contains_key(&to) { Some(to) } else { relay_node };
+        through.and_then(|n| peer_node_conns.get_mut(&n)).map(|c| &mut c.sess)
+    } else {
+        let other = relay_node.and_then(|n| other_nodes.get_mut(&n)).map(|o| &mut o.sess);
+        (other.filter(|s| s.is_ready())).or(client_sess.as_mut().map(|(_, s, _)| s))
+    };
+    if let Some(sess) = sess.filter(|s| s.is_ready()) {
+        sess.send_relay_frame(&FabricFrame::Relay { peer: to, packet });
+        sess.flush_tx();
     }
 }
 

@@ -9,6 +9,7 @@ use crate::tls::export_auth_binding;
 use crate::types::{Block, Certificate, ErrorCode, HostPort};
 use crate::wg::{control_any_node_ip, control_device_ip};
 
+use super::other_nodes::relay_node;
 use super::{
     AsyncResolver, ClientControlSession, CtlResponse, Daemon, OutboundAction,
     handle_inbound_data_wg, handle_peer_payload, reconcile_data_peers, reconcile_os_routes,
@@ -293,9 +294,7 @@ impl Daemon {
 
         let wait = self.sync_wait_secs();
         let mut drop_sess = false;
-        if let Some((node_id, sess, connected_at)) = self.client_sess.as_mut() {
-            let node_id = *node_id;
-            let connected_at = *connected_at;
+        if let Some((node_id, mut sess, connected_at)) = self.client_sess.take() {
             let client_pump_res = {
                 let b_opt = self
                     .client_blind_hp
@@ -349,32 +348,7 @@ impl Daemon {
                                     if self.client_sync_inflight.is_some_and(|(r, _)| r == req) {
                                         self.client_sync_inflight = None;
                                     }
-                                    let mut applied_any = false;
-                                    let mut need_full_resync = false;
-                                    if !blocks.is_empty() && blocks[0].block.header.height == 0 {
-                                        let candidate: Vec<(Block, Option<Certificate>)> =
-                                            blocks.into_iter().map(|cb| (cb.block, cb.cert)).collect();
-                                        if let Ok(SwitchResult::Switched { .. }) =
-                                            self.paxos.compare_and_switch(&candidate)
-                                        {
-                                            self.freshness.clear_acks();
-                                            applied_any = true;
-                                        }
-                                    } else {
-                                        for cb in blocks {
-                                            match self.paxos.handle_commit(crate::types::Commit {
-                                                block: cb.block,
-                                                cert: cb.cert,
-                                            }) {
-                                                Ok(_) => applied_any = true,
-                                                Err(_) => {
-                                                    need_full_resync = true;
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if need_full_resync {
+                                    if self.on_synced(node_id, now, height, head, blocks) {
                                         let r = sess.alloc_req();
                                         let _ = sess.send_frame(&FabricFrame::Sync {
                                             req: r,
@@ -383,43 +357,6 @@ impl Daemon {
                                         });
                                         self.client_sync_inflight =
                                             Some((r, Instant::now() + Duration::from_secs(10)));
-                                    }
-                                    if applied_any {
-                                        println!("synced to block {}", self.paxos.state.height);
-                                        reconcile_data_peers(
-                                            self.device_id,
-                                            &self.paxos.state,
-                                            &mut self.data_wg,
-                                            &mut self.psk_mgr,
-                                            &mut self.filter,
-                                            &mut self.direct_mgr,
-                                            &mut self.peer_wg_by_id,
-                                            &mut self.peer_id_by_wg,
-                                            &mut self.psk_needed,
-                                        );
-                                        reconcile_os_routes(
-                                            &mut self.tun,
-                                            &self.paxos.state,
-                                            &self.peer_wg_by_id,
-                                            &mut self.installed_routes,
-                                            &mut self.warned_routes,
-                                        );
-                                    }
-                                    if self.freshness.record_reply(
-                                        node_id,
-                                        now,
-                                        height,
-                                        head,
-                                        false,
-                                        &self.paxos.chain,
-                                        &self.paxos.state,
-                                    ) && self.freshness.last_current - self.last_current_flushed >= 30
-                                    {
-                                        let _ = self
-                                            .paxos
-                                            .store
-                                            .set_last_current(self.freshness.last_current);
-                                        self.last_current_flushed = self.freshness.last_current;
                                     }
                                 }
                                 FabricFrame::Deliver { from, payload } => {
@@ -516,7 +453,17 @@ impl Daemon {
                                     });
                                 }
                                 OutboundAction::SendRelay { to, packet } => {
-                                    sess.send_relay_frame(&FabricFrame::Relay { peer: to, packet });
+                                    let other = relay_node(self.device_id, to, false, &self.peer_via)
+                                        .and_then(|n| self.other_nodes.get_mut(&n))
+                                        .filter(|o| o.sess.is_ready());
+                                    match other {
+                                        Some(o) => {
+                                            o.sess.send_relay_frame(&FabricFrame::Relay { peer: to, packet });
+                                            o.sess.flush_tx();
+                                        }
+                                        None => sess
+                                            .send_relay_frame(&FabricFrame::Relay { peer: to, packet }),
+                                    }
                                 }
                             }
                         }
@@ -533,9 +480,11 @@ impl Daemon {
                 }
                 Err(_) => drop_sess = true,
             }
+            self.client_sess = Some((node_id, sess, connected_at));
         }
         if drop_sess {
             if let Some((dropped_nid, _, _)) = self.client_sess.take() {
+                self.silent_nodes.insert(dropped_nid);
                 if let Some(ne) = self
                     .paxos
                     .state

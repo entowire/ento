@@ -25,6 +25,7 @@ use crate::wg::{
     control_joiner_ip,
 };
 
+use super::other_nodes::relay_node;
 use super::node_udp::{NodeUdp, UdpPath};
 use super::{
     ClientControlSession, CtlResponse, Daemon, OutboundAction, flush_tls_to_sock,
@@ -44,11 +45,18 @@ pub(super) struct NodeServerSession {
     write_failed: bool,
     reflex_tag: Option<[u8; 8]>,
     pending_sync: Option<(u32, u64, Instant)>, // (req, from, deadline)
+    /// It asked to wait for news, so this is the main session of its device: what is for the device goes
+    /// here. Without it, the device only asks something, or relays.
+    follows: bool,
     accepted_at: Option<Instant>,
     last_activity: Instant,
     close_after: Option<Instant>,
 }
 
+/// A device asks again after at most 10 s and a margin. One that lost its network says no goodbye, and may be
+/// connected to another node by now, where only we can pass on what comes for it.
+const MAIN_SILENT: Duration = Duration::from_secs(20);
+const OTHER_SILENT: Duration = Duration::from_secs(45);
 const TARGET_FREE_LISTENERS: usize = 4;
 const MAX_UNAUTHED_SESSIONS: usize = 64;
 const MAX_JOINER_SESSIONS: usize = 64;
@@ -74,6 +82,7 @@ fn spawn_node_listener(
         write_failed: false,
         reflex_tag: None,
         pending_sync: None,
+        follows: false,
         accepted_at: None,
         last_activity: Instant::now(),
         close_after: None,
@@ -258,6 +267,26 @@ fn finish_submit_err(
     }
 }
 
+/// The main session of a device: the one that waits for news.
+pub(super) fn main_session_of(
+    sessions: &mut [NodeServerSession],
+    to: u32,
+) -> Option<&mut NodeServerSession> {
+    sessions.iter_mut().find(|s| {
+        s.follows && matches!(s.peer, Some(PeerIdentity::Device { device, .. }) if device == to)
+    })
+}
+
+/// Any session of a device, also one opened only to relay: the one we heard from last.
+pub(super) fn session_of(
+    sessions: &mut [NodeServerSession],
+    to: u32,
+) -> Option<&mut NodeServerSession> {
+    (sessions.iter_mut())
+        .filter(|s| matches!(s.peer, Some(PeerIdentity::Device { device, .. }) if device == to))
+        .max_by_key(|s| s.last_activity)
+}
+
 pub(super) fn send_to_peer_node(
     to_node: u32,
     frame: &FabricFrame,
@@ -371,7 +400,7 @@ fn sync_node_ctrl_peers(
     }
 }
 
-/// Called when a device authenticates on a new control session (e.g. after restart):
+/// Called when a device has a new main session (e.g. after restart):
 /// mark its data-plane session as not yet working so the next PSK reply immediately triggers
 /// a WireGuard handshake (protocol section 5 step 7), and enqueue a PSK offer if not already queued.
 fn queue_reauthed_peer_psk(
@@ -668,6 +697,7 @@ impl Daemon {
                             }
                             match f {
                                 FabricFrame::Synced { req, height, head, blocks, .. } => {
+                                    self.silent_nodes.remove(&peer_nid);
                                     if conn.sync_inflight.is_some_and(|(r, _)| r == req) {
                                         conn.sync_inflight = None;
                                     }
@@ -749,6 +779,7 @@ impl Daemon {
         }
         for nid in drop_peer_nodes {
             self.peer_node_conns.remove(&nid);
+            self.silent_nodes.insert(nid);
             if let Some(ne) = self.paxos.state.root.nodes.iter().find(|n| n.device == nid) {
                 self.resolver.note_connect_failed(&ne.address);
             }
@@ -757,10 +788,10 @@ impl Daemon {
         }
     }
 
-    // Pump smoltcp <-> TLS across all inbound server sessions, reap closed, deduplicate newly_authed, replenish pool
+    // Pump smoltcp <-> TLS across all inbound server sessions, reap closed, deduplicate, replenish pool
     fn pump_node_server_sessions(&mut self, now: i64, tick: &mut NodeTick, did_work: &mut bool) {
         let cnet = self.node_ctrl_net.as_mut().unwrap();
-        let mut newly_authed: Vec<(usize, u32)> = Vec::new();
+        let mut newly_following: Vec<(usize, u32)> = Vec::new();
         let my_ctrl_ip = control_device_ip(self.device_id);
         let any_ip = control_any_node_ip();
         let now_inst = Instant::now();
@@ -891,9 +922,6 @@ impl Daemon {
                                         now,
                                     ) {
                                         Ok(id) => {
-                                            if let PeerIdentity::Device { device, .. } = id {
-                                                newly_authed.push((i, device));
-                                            }
                                             s.peer = Some(id);
                                         }
                                         Err(e) => {
@@ -925,6 +953,13 @@ impl Daemon {
                     }
                     match frame {
                         FabricFrame::Sync { req, from, wait } => {
+                            if let PeerIdentity::Device { device, .. } = peer_id
+                                && wait > 0
+                                && !s.follows
+                            {
+                                s.follows = true;
+                                newly_following.push((i, device));
+                            }
                             if from <= self.paxos.state.height {
                                 let reply = build_synced_frame(req, from, &self.paxos.chain, now);
                                 s.write_frame(&reply);
@@ -1040,7 +1075,8 @@ impl Daemon {
                             || s.close_after.is_some_and(|dl| now_inst >= dl)
                     }
                     Some(PeerIdentity::Device { .. }) => {
-                        now_inst.duration_since(s.last_activity) >= Duration::from_secs(45)
+                        let limit = if s.follows { MAIN_SILENT } else { OTHER_SILENT };
+                        now_inst.duration_since(s.last_activity) >= limit
                     }
                 };
                 if expired {
@@ -1065,8 +1101,8 @@ impl Daemon {
         }
         self.node_sessions = kept_sessions;
 
-        // Close any older duplicate session for a newly authenticated device and kick off PSK if needed
-        for (old_new_idx, dev_id) in newly_authed {
+        // A new main session replaces the older sessions of that device. Kick off PSK if needed
+        for (old_new_idx, dev_id) in newly_following {
             let Some(new_idx) = idx_map.get(old_new_idx).copied().flatten() else {
                 continue;
             };
@@ -1396,15 +1432,12 @@ impl Daemon {
                     &mut node_outbox,
                 );
             } else {
-                for s in &mut self.node_sessions {
-                    if matches!(s.peer, Some(PeerIdentity::Device { device, .. }) if device == to) {
-                        s.write_frame(&FabricFrame::Deliver {
-                            from: from_dev,
-                            payload: payload.clone(),
-                        });
-                        delivered_or_forwarded = true;
-                        break;
-                    }
+                if let Some(s) = main_session_of(&mut self.node_sessions, to) {
+                    s.write_frame(&FabricFrame::Deliver {
+                        from: from_dev,
+                        payload: payload.clone(),
+                    });
+                    delivered_or_forwarded = true;
                 }
                 if !delivered_or_forwarded && !forwarded && !self.peer_node_conns.is_empty() {
                     // Forward once to peer nodes (section 4 Send routing)
@@ -1458,19 +1491,16 @@ impl Daemon {
                 );
             } else {
                 let mut forwarded_local = false;
-                for s in &mut self.node_sessions {
-                    if matches!(s.peer, Some(PeerIdentity::Device { device, .. }) if device == to) {
-                        let sq = cnet.socket_mut(s.sock).send_queue();
-                        s.write_relay_frame(
-                            &FabricFrame::Relay {
-                                peer: from_dev,
-                                packet: packet.clone(),
-                            },
-                            sq,
-                        );
-                        forwarded_local = true;
-                        break;
-                    }
+                if let Some(s) = session_of(&mut self.node_sessions, to) {
+                    let sq = cnet.socket_mut(s.sock).send_queue();
+                    s.write_relay_frame(
+                        &FabricFrame::Relay {
+                            peer: from_dev,
+                            packet: packet.clone(),
+                        },
+                        sq,
+                    );
+                    forwarded_local = true;
                 }
                 if !forwarded_local && self.peer_node_conns.contains_key(&to) {
                     send_relay_to_peer_node(
@@ -1502,9 +1532,11 @@ impl Daemon {
                         packet,
                         true,
                         self.device_id,
+                        relay_node(self.device_id, to, true, &self.peer_via),
                         &mut self.node_sessions,
                         &mut self.peer_node_conns,
                         &mut self.client_sess,
+                        &mut self.other_nodes,
                         Some(cnet),
                     );
                 }
