@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds the release of the version in Cargo.toml, from a clean commit, into dist/VERSION/ and tags it:
-# static binaries, .deb and .rpm packages, container images, the Android app, the source, SHA256SUMS, and
+# static binaries, .deb and .rpm packages, the files that add their repositories, container images, the Android app, the source, SHA256SUMS, and
 # ento-VERSION.release, which names them all and is signed with a release key: the SSH agents in
 # ENTO_RELEASE_AGENTS (colon-separated) must hold both keys of one pair; the FIDO2 key needs a touch.
 # The app's signing key must be in the environment, as android/build.sh describes.
@@ -12,6 +12,7 @@ v=$(awk -F'"' '/^version[[:space:]]*=/ { print $2; exit }' Cargo.toml); out=dist
 ! git rev-parse -q --verify "refs/tags/v$v" >/dev/null || { echo "v$v is already tagged" >&2; exit 1; }
 [ ! -e "$out" ] || { echo "$out already exists" >&2; exit 1; }
 packaging/notices.py --check
+[ -s packaging/ento.asc ] || { echo "packaging/ento.asc, the keys of the package repositories, is missing" >&2; exit 1; }
 [ -n "${ENTO_ANDROID_KEYSTORE_B64:-}" ] || { echo "the key that signs the Android app is missing (see android/build.sh)" >&2; exit 1; }
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 bin=${1:-$tmp}; [ $# = 1 ] || check/build-static.sh "$bin" x86_64 aarch64 armv7
@@ -28,6 +29,7 @@ for a in amd64 arm64; do
   docker tag "ento:$v" ento:latest
   docker save "ento:$v" ento:latest | gzip -9n >"$out/ento-container-$v-$a.tar.gz"
 done
+packaging/repo-files.sh "$out"
 android/build.sh "$out/ento-$v.apk" >/dev/null
 git archive --format=tar.gz --prefix="ento-$v/" -o "$out/ento-$v-source.tar.gz" HEAD
 files=("$out"/*)

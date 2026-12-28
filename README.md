@@ -18,10 +18,23 @@ machines, and no one outside the project has audited it.
 Versions before 0.40 (0.8 and earlier, in Go) are a different protocol. They are retired and share no
 format with this one; their source is in this repository's history, at the tag `v0.8.34`.
 
-Install it with `curl -fsSL https://entowire.com/dist/install.sh | sh`, or take a package or binary
-from `https://entowire.com/dist/VERSION/`, where `https://entowire.com/dist/latest.txt` names the
-newest version. There are packages for Debian and Ubuntu (`.deb`), and for Fedora, RHEL, AlmaLinux and
-Rocky Linux 8 or later (`.rpm`):
+Install it with `curl -fsSL https://entowire.com/dist/install.sh | sh`. There are packages for Debian 12,
+Ubuntu 22.04, Fedora, RHEL, AlmaLinux and Rocky Linux 8, and later versions of them. The installer also adds
+their repository, so that updates come with the system's (`ENTO_NO_REPO=1` prevents that). To do it by hand:
+
+```sh
+# Debian, Ubuntu
+sudo curl -fsSLo /etc/apt/sources.list.d/ento.sources https://entowire.com/dist/ento.sources
+sudo apt update && sudo apt install ento
+
+# Fedora, RHEL, AlmaLinux, Rocky Linux
+sudo curl -fsSLo /etc/pki/rpm-gpg/RPM-GPG-KEY-ento https://entowire.com/dist/ento.asc
+sudo curl -fsSLo /etc/yum.repos.d/ento.repo https://entowire.com/dist/ento.repo
+sudo dnf install ento
+```
+
+An update restarts the networks that run as services. Or take a single package or binary from
+`https://entowire.com/dist/VERSION/`, where `https://entowire.com/dist/latest.txt` names the newest version:
 
 ```sh
 sudo dpkg -i ento_VERSION-1_amd64.deb            # or arm64, armhf
@@ -41,6 +54,9 @@ ento release verify ento-0.41.0.release ento_0.41.0-1_amd64.deb
 
 The installer does this too. On a first installation nothing on the machine knows the keys yet, so
 that one relies on the site and its HTTPS certificate. The keys are in `src/release.rs`.
+
+The package repositories have signed indexes, which hold the SHA-256 of every package. Their keys are in
+`packaging/ento.asc`.
 
 ## 2. Quick start
 `up` needs root. It stays in the foreground.
@@ -78,6 +94,17 @@ ento -d ./net status         # --json for scripts
 ```
 
 Afterwards, move `admin.key` and `recovery.key` off the server.
+
+### Who may reach what
+A new network lets every device reach every other one, unless `init` had `--default-deny`. Rules name
+devices, address ranges or tags. A device gets its tags with the invite (`--tags`), or later:
+
+```sh
+ento policy                                        # the rules and their numbers
+ento tag set --key admin.key DEVICE_NUM staff      # numbers and tags are in `ento status`
+ento allow --key admin.key --from tag:staff --to device:2 --ports tcp:22,icmp
+ento policy remove --key admin.key RULE_NUM
+```
 
 ## 3. Starting from a laptop
 Use a separate directory for the server's state. Keep the admin and recovery keys outside it.

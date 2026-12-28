@@ -2,7 +2,8 @@
 # Installs ento on Linux (amd64, arm64, armv7) from its newest release:
 #   curl -fsSL https://entowire.com/dist/install.sh | sh
 # It installs the .deb or .rpm package, or the plain binary as /usr/local/bin/ento on other
-# distributions, after checking the release's signature. An ento that is already installed checks it
+# distributions, after checking the release's signature. With a package it also adds the repository that
+# updates come from, unless ENTO_NO_REPO is set. An ento that is already installed checks it
 # with the release keys it knows. On a first installation the downloaded ento checks itself, which finds
 # a damaged or mixed-up download but cannot protect from a false site. It starts nothing.
 set -eu
@@ -67,7 +68,21 @@ main() {
         [ -e "$check" ] || curl -fsSL -o "$check" "$base/$version/ento-linux-$arch"
         chmod +x "$check"
     fi
-    "$check" release verify --version "$version" "$tmp/ento.release" "$tmp/$file" ||
+    # Updates come from the package repository: apt before 2.3.10 cannot read a source with its keys in it.
+    repo=
+    if [ -z "${ENTO_NO_REPO:-}" ]; then
+        if [ "$kind" = deb ] && dpkg --compare-versions "$(dpkg-query -W -f '${Version}' apt 2>/dev/null || echo 0)" ge 2.3.10; then
+            repo=ento.sources
+        elif [ "$kind" = rpm ] && [ -d /etc/yum.repos.d ]; then
+            repo="ento.repo ento.asc"
+        fi
+    fi
+    set -- "$tmp/$file"
+    for f in $repo; do
+        curl -fsSL -o "$tmp/$f" "$base/$version/$f"
+        set -- "$@" "$tmp/$f"
+    done
+    "$check" release verify --version "$version" "$tmp/ento.release" "$@" ||
         die "the release's signature is not valid; nothing was installed"
 
     case "$kind" in
@@ -77,6 +92,15 @@ main() {
             $as_root install -m 0755 "$tmp/$file" "$to.new"
             $as_root mv -f "$to.new" "$to"
             echo "$version" | $as_root tee "$to.version" >/dev/null
+            ;;
+    esac
+    # One that is there stays as it is: it may have been changed or turned off.
+    add() { [ -e "$2" ] || { $as_root mkdir -p "${2%/*}" && $as_root install -m 0644 "$tmp/$1" "$2" && echo "Added $2"; }; }
+    case "$repo" in
+        ento.sources) add ento.sources /etc/apt/sources.list.d/ento.sources ;;
+        ento.repo*)
+            add ento.asc /etc/pki/rpm-gpg/RPM-GPG-KEY-ento
+            add ento.repo /etc/yum.repos.d/ento.repo
             ;;
     esac
     echo
