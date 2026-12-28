@@ -11,8 +11,23 @@ use crate::types::{
 
 const PUNCH_TIME_WINDOW_SECS: i64 = 300;
 const PROBE_INTERVAL_MS: u64 = 400;
-const PROBE_FAST_WINDOW_SECS: u64 = 10;
-const PROBE_SLOW_INTERVAL_SECS: u64 = 10;
+/// Without a direct path, both sides probe for this long and are then quiet until the next round.
+///
+/// Many routers accept a packet that nobody behind them asked for, only to refuse it themselves. It
+/// still occupies its port there: what the device behind sends to that address leaves from another
+/// port, where nobody expects it, for as long as such packets come and 30 s more. So a round starts
+/// with openers: probes that get through the own router and end before the other one (`OPENER_TTL`).
+/// The probes follow when the other side had time for its openers too. After a round, both are quiet
+/// until occupied ports are free, and then the other side starts: if the two routers are so near that
+/// openers arrive, it depends on who is first.
+const ROUND_SECS: u64 = 10;
+const ROUND_OPENING_MS: u64 = 800;
+const ROUND_QUIET_SECS: u64 = 35;
+/// The side that started the last round lets the other one start the next.
+const ROUND_TURN_SECS: u64 = 10;
+const ROUND_MAX_BACKOFF: u32 = 3;
+/// Enough for the NAT of a container or virtual machine and that of the router.
+pub const OPENER_TTL: u32 = 3;
 const DIRECT_KEEPALIVE_SECS: u64 = 3;
 const DIRECT_TIMEOUT_SECS: u64 = 12;
 const DIRECT_ACTIVE_TX_WINDOW_MS: u64 = 3000;
@@ -215,7 +230,11 @@ pub struct PeerDirectState {
     pub reprobe_all_now: bool,
     pub candidate_streak: BTreeMap<SocketAddr, u8>,
     pub last_probe_sent: Option<Instant>,
+    /// When the probes of this round start, or started.
     pub probe_started_at: Option<Instant>,
+    pub opener_due: bool,
+    pub rounds: u32,
+    pub started_round: bool,
     pub punch_sent: bool,
     pub punch_attempts: u32,
     pub last_punch_sent_at: Option<Instant>,
@@ -246,10 +265,50 @@ impl PeerDirectState {
             candidate_streak: BTreeMap::new(),
             last_probe_sent: None,
             probe_started_at: None,
+            opener_due: false,
+            rounds: 0,
+            started_round: false,
             punch_sent: false,
             punch_attempts: 0,
             last_punch_sent_at: None,
         }
+    }
+
+    fn start_round(&mut self, now_inst: Instant, ourselves: bool) {
+        self.opener_due = true;
+        self.started_round = ourselves;
+        self.last_probe_sent = None;
+        self.probe_started_at = Some(now_inst + Duration::from_millis(ROUND_OPENING_MS));
+    }
+
+    fn in_round(&self, now_inst: Instant) -> bool {
+        self.probe_started_at
+            .is_some_and(|t| now_inst < t + Duration::from_secs(ROUND_SECS))
+    }
+
+    /// How long after the start of the last round we start the next, unless the other side does.
+    fn next_round_after(&self) -> Duration {
+        // Longer and longer, but not before each side had its turn.
+        let quiet = ROUND_QUIET_SECS << (self.rounds / 2).min(ROUND_MAX_BACKOFF);
+        let turn = if self.started_round { ROUND_TURN_SECS } else { 0 };
+        Duration::from_secs(ROUND_SECS + quiet + turn)
+    }
+
+    fn new_probe(&mut self, self_id: u32, to: SocketAddr, now_inst: Instant) -> Option<(SocketAddr, Vec<u8>)> {
+        let (tag, key) = (self.punch_tag?, self.punch_key?);
+        let mut nonce = [0u8; 12];
+        rand::fill(&mut nonce);
+        if self.pending_nonces.len() >= MAX_PENDING_NONCES {
+            self.pending_nonces.pop_front();
+        }
+        self.pending_nonces.push_back((nonce, to, now_inst));
+        let send_dir = if self_id < self.peer_id { 0 } else { 1 };
+        Some((to, encode_probe(&tag, &nonce, true, &key, send_dir)))
+    }
+
+    fn probe_all(&mut self, self_id: u32, now_inst: Instant) -> Vec<(SocketAddr, Vec<u8>)> {
+        let to: Vec<_> = self.remote_candidates.iter().chain(&self.extra_candidates).copied().collect();
+        to.into_iter().filter_map(|c| self.new_probe(self_id, c, now_inst)).collect()
     }
 
     fn record_extra_candidate(&mut self, src: SocketAddr) {
@@ -542,8 +601,10 @@ impl DirectManager {
         for p in self.peers.values_mut() {
             p.punch_sent = false;
             p.reprobe_all_now = true;
+            // At once: we have a new address, so nothing can have come to it before.
             p.probe_started_at = None;
             p.last_probe_sent = None;
+            p.rounds = 0;
         }
     }
 
@@ -598,6 +659,7 @@ impl DirectManager {
             .verify("punch", &punch.body_bytes(), &punch.sig)
             .map_err(|_| "invalid punch signature")?;
 
+        let now_inst = Instant::now();
         let old_tag = self.peers.get(&from).and_then(|p| p.punch_tag);
         let p = self
             .peers
@@ -610,6 +672,8 @@ impl DirectManager {
         }
         p.last_punch_time = Some(punch.time);
 
+        // Nobody started the first round, both only learned about each other.
+        let lower_is_next = self.self_id > from;
         let token_changed = p.remote_token != Some(punch.token);
         let new_cands: Vec<SocketAddr> = punch
             .candidates
@@ -629,8 +693,17 @@ impl DirectManager {
             p.was_lost = false;
             p.reprobe_all_now = false;
             p.candidate_streak.clear();
-            p.last_probe_sent = None;
-            p.probe_started_at = None;
+            p.rounds = 0;
+            p.start_round(now_inst, lower_is_next);
+        } else if p.direct_endpoint.is_none()
+            && (!p.in_round(now_inst) || (cands_changed && !p.was_lost))
+        {
+            if cands_changed {
+                p.start_round(now_inst, lower_is_next);
+            } else {
+                p.rounds = p.rounds.saturating_add(1);
+                p.start_round(now_inst, false);
+            }
         } else if cands_changed {
             // Probe newly learned/roamed candidates immediately!
             p.last_probe_sent = None;
@@ -780,6 +853,8 @@ impl DirectManager {
                 p.reprobe_all_now = false;
                 p.candidate_streak.clear();
                 p.probe_started_at = None;
+                p.opener_due = false;
+                p.rounds = 0;
                 self.recent_active_loss_at = None;
                 self.rebind_backoff_secs = REBIND_BACKOFF_INIT_SECS;
                 DirectUdpOutcome::DirectConfirmed {
@@ -827,6 +902,19 @@ impl DirectManager {
             }
             _ => DirectUdpOutcome::Ignored,
         }
+    }
+
+    /// The probes to send now with `OPENER_TTL`.
+    pub fn take_openers(&mut self) -> Vec<(SocketAddr, Vec<u8>)> {
+        let now_inst = Instant::now();
+        let mut out = Vec::new();
+        for p in self.peers.values_mut().filter(|p| p.opener_due && p.punch_key.is_some()) {
+            p.opener_due = false;
+            if p.direct_endpoint.is_none() {
+                out.extend(p.probe_all(self.self_id, now_inst));
+            }
+        }
+        out
     }
 
     /// Periodic tick: emit 1312 B hole-punch `Probe`s, fast node address queries when
@@ -940,37 +1028,26 @@ impl DirectManager {
                 }
             }
 
-            // 2. Not yet direct: if we have punch keys and candidates, send padded 1312 B probes
-            let (Some(tag), Some(key)) = (p.punch_tag, p.punch_key) else {
-                continue;
-            };
-            if p.remote_candidates.is_empty() && p.extra_candidates.is_empty() {
+            // 2. Not yet direct: padded 1312 B probes in rounds, once we have punch keys and candidates
+            if p.punch_key.is_none() || (p.remote_candidates.is_empty() && p.extra_candidates.is_empty()) {
                 continue;
             }
             let started = *p.probe_started_at.get_or_insert(now_inst);
-            let interval = if now_inst.duration_since(started)
-                < Duration::from_secs(PROBE_FAST_WINDOW_SECS)
-            {
-                Duration::from_millis(PROBE_INTERVAL_MS)
-            } else {
-                Duration::from_secs(PROBE_SLOW_INTERVAL_SECS)
-            };
-            let due = p
-                .last_probe_sent
-                .is_none_or(|t| now_inst.duration_since(t) >= interval);
-            if !due {
+            if !p.in_round(now_inst) {
+                if now_inst >= started + p.next_round_after() {
+                    p.rounds = p.rounds.saturating_add(1);
+                    p.start_round(now_inst, true);
+                    p.punch_sent = false; // tells the other side
+                }
                 continue;
             }
-            p.last_probe_sent = Some(now_inst);
-            let send_dir = if self.self_id < peer_id { 0 } else { 1 };
-            for &cand in p.remote_candidates.iter().chain(p.extra_candidates.iter()) {
-                let mut nonce = [0u8; 12];
-                rand::fill(&mut nonce);
-                if p.pending_nonces.len() >= MAX_PENDING_NONCES {
-                    p.pending_nonces.pop_front();
-                }
-                p.pending_nonces.push_back((nonce, cand, now_inst));
-                to_send.push((cand, encode_probe(&tag, &nonce, true, &key, send_dir)));
+            let due = now_inst >= started
+                && p.last_probe_sent.is_none_or(|t| {
+                    now_inst.duration_since(t) >= Duration::from_millis(PROBE_INTERVAL_MS)
+                });
+            if due {
+                p.last_probe_sent = Some(now_inst);
+                to_send.extend(p.probe_all(self.self_id, now_inst));
             }
         }
 

@@ -179,6 +179,12 @@ fn test_reflex_and_punch_probe_pong_lifecycle() {
     d1.handle_punch(2, &p2, &state, now).unwrap();
 
     // 4. 1312-byte padded Probe -> 1312-byte padded Pong -> bidirectional direct path confirmed!
+    // First one that ends before the other router, once; the real ones when the other side had time for its own.
+    let openers = d1.take_openers();
+    assert_eq!((openers.len(), openers[0].0, openers[0].1.len()), (1, d2_ext, 1312));
+    assert!(d1.take_openers().is_empty());
+    assert!(d1.poll_probes().0.is_empty());
+    std::thread::sleep(std::time::Duration::from_millis(850));
     let (probes1, _) = d1.poll_probes();
     assert_eq!(probes1.len(), 1);
     assert_eq!(probes1[0].1.len(), 1312);

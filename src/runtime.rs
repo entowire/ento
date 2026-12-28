@@ -40,6 +40,7 @@ use crate::blind_relay::BlindRelayClient;
 use crate::codec::{Decode, Encode};
 use crate::crypto::{Hash, SigningKey, ula_ipv6};
 use crate::direct::{
+    OPENER_TTL,
     DirectManager, DirectUdpOutcome, gather_local_candidates, gather_local_prefixes,
     is_probe_or_pong, is_valid_via,
 };
@@ -1676,6 +1677,16 @@ impl Daemon {
             let (probes, lost_direct) = self.direct_mgr.poll_probes();
             for (dst, pkt) in probes {
                 let _ = self.data_udp.send_to(&pkt, dst);
+            }
+            let openers = self.direct_mgr.take_openers();
+            if !openers.is_empty()
+                && let Ok(ttl) = self.data_udp.ttl()
+                && self.data_udp.set_ttl(OPENER_TTL).is_ok()
+            {
+                for (dst, pkt) in openers {
+                    let _ = self.data_udp.send_to(&pkt, dst);
+                }
+                let _ = self.data_udp.set_ttl(ttl);
             }
             for pid in lost_direct {
                 self.direct_mgr.requery_reflex();
