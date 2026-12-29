@@ -271,6 +271,25 @@ fn test_filter_selectors_exits_revocation_and_mss() {
         entry: clear_entry,
     };
     let st1 = st.apply_block(&b1).unwrap();
+
+    // After a restart, the tracked connections go on, unless they are too old, the clock went back, or the rules changed.
+    let saved = flt.save_flows();
+    let restarted = |state: &State, exit, data: &[u8], now| {
+        let mut f = PacketFilter::new(3, state.clone(), vec![]);
+        f.set_active_exit(exit);
+        f.restore_flows(data, now);
+        f
+    };
+    assert!(!restarted(&st, Some(2), b"", t0 + 605).allow_inbound(2, &unsol, t0 + 605));
+    assert!(!restarted(&st, Some(2), b"{damaged", t0 + 605).allow_inbound(2, &unsol, t0 + 605));
+    let mut again = restarted(&st, Some(2), &saved, t0 + 605);
+    assert!(!again.allow_inbound(4, &unsol, t0 + 605), "only from the same peer");
+    assert!(again.allow_inbound(2, &unsol, t0 + 605));
+    assert!(!restarted(&st, None, &saved, t0 + 605).allow_inbound(2, &unsol, t0 + 605), "the exit is not used now");
+    assert!(!restarted(&st, Some(2), &saved, t0 + 5000).allow_inbound(2, &unsol, t0 + 5000), "too old");
+    assert!(!restarted(&st, Some(2), &saved, t0 + 20).allow_inbound(2, &unsol, t0 + 20), "from the future");
+    assert!(!restarted(&st1, Some(2), &saved, t0 + 605).allow_inbound(2, &unsol, t0 + 605), "revoked");
+
     flt.update_state(st1);
     assert!(!flt.allow_inbound(2, &exit_own, t0 + 12), "revoked flow must be dropped immediately");
     assert!(!flt.allow_inbound(2, &unsol, t0 + 12), "revoked exit flow must be dropped immediately");

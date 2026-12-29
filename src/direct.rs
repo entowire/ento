@@ -40,6 +40,7 @@ const NONCE_EXPIRY_SECS: u64 = 10;
 const MAX_PENDING_NONCES: usize = 32;
 const MAX_REFLEX_PENDING: usize = 8;
 const MAX_EXTRA_CANDIDATES: usize = 4;
+const MAX_OTHER_ADDRESSES: usize = 2;
 const ROAM_SILENT_MS: u64 = 150;
 const ROAM_PROBE_COOLDOWN_MS: u64 = 100;
 const REFLEX_REFRESH_SECS: u64 = 25;
@@ -166,6 +167,8 @@ pub struct PeerDirectState {
     pub extra_candidates: Vec<SocketAddr>,
     pub pending_nonces: VecDeque<([u8; 12], SocketAddr, Instant)>,
     pub direct_endpoint: Option<SocketAddr>,
+    /// Our address as the peer sees it on the direct path.
+    seen_as: Option<IpPort>,
     pub last_direct_rx: Option<Instant>,
     pub last_direct_tx: Option<Instant>,
     pub rtt_ms: u64,
@@ -200,6 +203,7 @@ impl PeerDirectState {
             extra_candidates: Vec::new(),
             pending_nonces: VecDeque::new(),
             direct_endpoint: None,
+            seen_as: None,
             last_direct_rx: None,
             last_direct_tx: None,
             rtt_ms: 0,
@@ -337,6 +341,8 @@ pub struct DirectManager {
     reflex_last_ok: Option<Instant>,
     reflex_fast_missed: u8,
     recent_active_loss_at: Option<Instant>,
+    /// The last `other_addresses`.
+    told_addresses: Vec<IpPort>,
     rebind_due: bool,
     last_rebind_at: Option<Instant>,
     rebind_backoff_secs: u64,
@@ -359,6 +365,7 @@ impl DirectManager {
             reflex_last_ok: None,
             reflex_fast_missed: 0,
             recent_active_loss_at: None,
+            told_addresses: Vec::new(),
             rebind_due: false,
             last_rebind_at: None,
             rebind_backoff_secs: REBIND_BACKOFF_INIT_SECS,
@@ -488,14 +495,48 @@ impl DirectManager {
         self.emit_reflex_probe(Instant::now())
     }
 
+    /// Addresses at which peers on a direct path see us, other than the one that our node sees.
+    ///
+    /// When a router had to give one connection another port than ours, because ours was occupied there, many give
+    /// the same other port to every new connection from then on, for as long as that one lasts. Our node still sees
+    /// the old one, but whoever is to reach us now needs the other.
+    fn other_addresses(&self) -> Vec<IpPort> {
+        let mut count: BTreeMap<SocketAddr, usize> = BTreeMap::new();
+        for seen in self.peers.values().filter(|p| p.direct_endpoint.is_some()).filter_map(|p| p.seen_as.as_ref()) {
+            if Some(seen) != self.reflex_addr.as_ref() {
+                *count.entry(socket_addr_from_ip_port(seen)).or_default() += 1;
+            }
+        }
+        let mut out: Vec<_> = count.into_iter().collect();
+        out.sort_by_key(|&(addr, n)| (std::cmp::Reverse(n), addr));
+        out.into_iter().filter_map(|(a, _)| ip_port_from_socket_addr(a)).collect()
+    }
+
+    /// Tells peers without a direct path when there is a new one of these addresses.
+    fn tell_other_addresses(&mut self) {
+        let now = self.other_addresses();
+        if now.iter().any(|a| !self.told_addresses.contains(a)) {
+            for p in self.peers.values_mut().filter(|p| p.direct_endpoint.is_none()) {
+                p.punch_sent = false;
+            }
+        }
+        self.told_addresses = now;
+    }
+
     /// Build a signed `Punch` payload for `peer_id`.
     pub fn build_punch(
         &mut self,
         peer_id: u32,
         my_via: Via,
-        candidates: Vec<IpPort>,
+        mut candidates: Vec<IpPort>,
         now: i64,
     ) -> Option<Punch> {
+        // Before the local ones, of which there may be too many.
+        let at = candidates.iter().take_while(|c| Some(*c) == self.reflex_addr.as_ref()).count();
+        let mut others = self.other_addresses();
+        others.retain(|o| !candidates.contains(o));
+        others.truncate(MAX_OTHER_ADDRESSES);
+        candidates.splice(at..at, others);
         let p = self
             .peers
             .entry(peer_id)
@@ -746,7 +787,7 @@ impl DirectManager {
                     return DirectUdpOutcome::Ignored;
                 };
                 let recv_dir = if self.self_id < peer_id { 1 } else { 0 };
-                let Some((nonce, _observed)) = decode_pong(pkt, &tag, &key, recv_dir) else {
+                let Some((nonce, observed)) = decode_pong(pkt, &tag, &key, recv_dir) else {
                     return DirectUdpOutcome::Ignored;
                 };
                 // Must match an outstanding Probe nonce we sent
@@ -767,6 +808,10 @@ impl DirectManager {
                     p.last_direct_rx = Some(now_inst);
                     p.missed_active_probes = 0;
                     p.reprobe_all_now = false;
+                    if p.seen_as.as_ref() != Some(&observed) {
+                        p.seen_as = Some(observed);
+                        self.tell_other_addresses();
+                    }
                     return DirectUdpOutcome::DirectConfirmed {
                         peer_id,
                         endpoint: src,
@@ -799,6 +844,8 @@ impl DirectManager {
                 p.probe_started_at = None;
                 p.opener_due = false;
                 p.rounds = 0;
+                p.seen_as = Some(observed);
+                self.tell_other_addresses();
                 self.recent_active_loss_at = None;
                 self.rebind_backoff_secs = REBIND_BACKOFF_INIT_SECS;
                 DirectUdpOutcome::DirectConfirmed {

@@ -76,6 +76,8 @@ enum TunSource<'a> {
 static NETWORK_CHANGED: AtomicBool = AtomicBool::new(false);
 
 const RESOLVER_TTL_SECS: u64 = 60;
+/// The tracked connections, from a stop to the next start.
+pub(crate) const FLOWS_FILE: &str = "flows.json";
 const RESOLVER_MIN_REFRESH_SECS: u64 = 5;
 
 /// Non-blocking hostname resolver backed by a single helper thread.
@@ -940,6 +942,8 @@ impl Daemon {
         let exit_local_excludes = gather_local_prefixes(&tun.name);
         let mut filter = PacketFilter::new(device_id, paxos.state.clone(), exit_local_excludes);
         filter.set_active_exit(active_exit);
+        let saved_flows = std::fs::read(dir.join(FLOWS_FILE)).ok();
+        let _ = std::fs::remove_file(dir.join(FLOWS_FILE)); // only good for the next start
         let mut installed_routes: BTreeSet<(String, bool)> = BTreeSet::new();
         let freshness = FreshnessTracker::from_stored(last_cur);
         let mut peer_wg_by_id: BTreeMap<u32, [u8; 32]> = BTreeMap::new();
@@ -965,6 +969,10 @@ impl Daemon {
             &mut installed_routes,
             &mut warned_routes,
         );
+
+        if let Some(saved) = saved_flows {
+            filter.restore_flows(&saved, now_unix());
+        }
 
         let tls_srv_cfg = build_server_config().map_err(|e| format!("tls server cfg: {e}"))?;
         let start = Instant::now();
@@ -2017,7 +2025,18 @@ impl Daemon {
     }
 
     // Clean shutdown on SIGTERM / SIGINT: remove exit policy rules, installed subnet routes, and ctl.sock
-    fn shutdown(self) {
+    fn shutdown(mut self) {
+        let flows = self.paxos.store.dir().join(FLOWS_FILE);
+        if let Err(e) = crate::store::atomic_write(&flows, &self.filter.save_flows()) {
+            eprintln!("cannot write {}: {e}", flows.display());
+        }
+        // Until the nodes know that we are gone, they pass on to us what others send to us, also by way of other nodes.
+        if let Some((_, sess, _)) = self.client_sess.as_mut() {
+            sess.close_quickly();
+        }
+        for other in self.other_nodes.values_mut() {
+            other.sess.close_quickly();
+        }
         if self.active_exit.is_some() && !self.tun.is_provided() {
             cleanup_exit_policy_routing();
         }

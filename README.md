@@ -293,6 +293,10 @@ ENTO_UP_ARGS="--name-as home"
 
 The template reads `/etc/default/ento-%i`.
 
+Open connections through the network survive a restart and an update of ento. After a crash or a power cut, ento
+no longer knows them: where the rules only allow one direction, they continue when the side that opened them sends
+something.
+
 The template uses `/var/lib/ento-%i`. Run `init` or `join` with `-d /var/lib/ento-NAME` first. The service is skipped until that directory contains `identity.json`.
 
 ## 11. Containers

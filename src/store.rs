@@ -291,6 +291,7 @@ impl DiskStore {
             "chain.bin",
             "paxos_acceptor.bin",
             "paxos_proposer.bin",
+            crate::runtime::FLOWS_FILE,
         ]
         .map(|name| format!(".{name}.ento-tmp-"));
         let Ok(entries) = fs::read_dir(&self.dir) else {

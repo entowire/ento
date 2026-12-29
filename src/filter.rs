@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use serde::{Deserialize, Serialize};
+
 use crate::crypto::{Hash, ula_ipv6};
 use crate::ledger::State;
 use crate::limits::MAX_FLOWS_PER_PEER;
@@ -208,7 +210,7 @@ fn flow_idle_secs(proto: L4Proto) -> i64 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum L4Proto {
     Tcp,
     Udp,
@@ -225,7 +227,7 @@ pub struct PacketMeta {
     pub dst_port: u16,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 struct FlowKey {
     proto: L4Proto,
     init_src: IpAddr,
@@ -234,7 +236,7 @@ struct FlowKey {
     init_dport: u16,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct TrackedFlow {
     peer: u32,
     outbound: bool, // true if initiated by local side
@@ -1141,6 +1143,27 @@ impl PacketFilter {
         } else {
             Vec::new()
         }
+    }
+
+    /// The tracked flows, for the next start.
+    pub fn save_flows(&self) -> Vec<u8> {
+        serde_json::to_vec(&self.flows.iter().collect::<Vec<_>>()).unwrap_or_default()
+    }
+
+    /// Takes over what `save_flows` gave, as far as it is recent and the rules still allow it. Otherwise a reply
+    /// that was under way during a restart would be refused, and its connection hang.
+    pub fn restore_flows(&mut self, saved: &[u8], now: i64) {
+        let Ok(mut flows) = serde_json::from_slice::<Vec<(FlowKey, TrackedFlow)>>(saved) else {
+            return;
+        };
+        flows.sort_by_key(|(_, f)| f.seq);
+        for (key, f) in flows {
+            if f.last_seen <= now {
+                self.insert_flow(key, f.peer, f.outbound, f.via_exit_default, f.last_seen);
+            }
+        }
+        self.gc_flows(now);
+        self.update_state(self.state.clone());
     }
 
     pub fn gc_flows(&mut self, now: i64) {

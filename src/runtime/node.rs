@@ -1065,6 +1065,8 @@ impl Daemon {
                 && !s.tls.wants_write()
             {
                 cnet.socket_mut(s.sock).close();
+                // It may not be there any more to confirm this, and comes back with another session or on another node.
+                s.peer = None;
             }
 
             // Enforce session timeouts so vanished clients or stuck joiners never leak slots
