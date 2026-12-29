@@ -112,7 +112,7 @@ pub fn gather_local_candidates(
     }
     for a in sys::interface_addresses() {
         let IpAddr::V4(ip) = a.ip else { continue };
-        if !a.up || a.interface == exclude_iface || sys::is_tunnel(&a.interface) {
+        if !a.up || a.interface == exclude_iface || a.tunnel {
             continue;
         }
         if !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified() && !ip.is_multicast() {

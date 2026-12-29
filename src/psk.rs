@@ -50,6 +50,8 @@ struct PeerPskState {
     last_offered: u64,
     in_flight: Option<InFlightOffer>,
     retry_after: Option<i64>,
+    /// Its clock was wrong before, and we said so.
+    clock_warned: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +106,7 @@ impl<S: GenStore> PskManager<S> {
                 last_offered: 0,
                 in_flight: None,
                 retry_after: None,
+                clock_warned: false,
             },
         );
         psk
@@ -246,6 +249,14 @@ impl<S: GenStore> PskManager<S> {
         }
         let diff = (offer.generation as i128) - (now as i128);
         if diff.abs() > (PSK_CLOCK_SKEW_SECS as i128) {
+            if !std::mem::replace(&mut peer.clock_warned, true) {
+                eprintln!(
+                    "warning: no traffic with device #{}: its clock and ours are {} min apart (at most {} are allowed)",
+                    offer.from,
+                    diff.unsigned_abs() / 60,
+                    PSK_CLOCK_SKEW_SECS / 60
+                );
+            }
             return None;
         }
 

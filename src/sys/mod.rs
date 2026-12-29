@@ -6,6 +6,9 @@ use std::net::IpAddr;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "linux/mod.rs"]
 mod imp;
+#[cfg(windows)]
+#[path = "windows/mod.rs"]
+mod imp;
 
 pub use imp::*;
 
@@ -14,6 +17,8 @@ pub use imp::*;
 pub struct InterfaceAddress {
     pub interface: String,
     pub up: bool,
+    /// A tunnel such as ours, without a link of its own.
+    pub tunnel: bool,
     pub ip: IpAddr,
     /// Length of the network prefix, if the system tells.
     pub prefix_len: Option<u8>,
@@ -29,6 +34,7 @@ pub enum Interest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::UdpSocket;
     use std::time::{Duration, Instant};
 
     #[test]
@@ -55,15 +61,40 @@ mod tests {
         assert!(start.elapsed() >= Duration::from_millis(45), "both were cleared");
     }
 
+    /// A connected client only accepts an answer from the address that it asked.
+    fn answers_from(node: &NodeUdp, client: &str, asked: &str) {
+        let c = UdpSocket::bind((client, 0)).unwrap();
+        c.connect((asked, node.port)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        c.send(b"question").unwrap();
+        let mut buf = [0u8; 100];
+        let (n, path) = (0..200)
+            .find_map(|_| {
+                std::thread::sleep(Duration::from_millis(5));
+                node.recv(&mut buf).ok()
+            })
+            .expect("the question arrives");
+        assert_eq!(&buf[..n], b"question");
+        assert_eq!(path.remote, c.local_addr().unwrap());
+        assert_eq!(path.local, Some(asked.parse().unwrap()));
+        node.send(b"answer", &path).unwrap();
+        let n = c.recv(&mut buf).expect("the answer arrives");
+        assert_eq!(&buf[..n], b"answer");
+    }
+
     #[test]
-    fn a_locked_file_cannot_be_locked_again() {
-        let path = std::env::temp_dir().join(format!("ento-lock-{}", std::process::id()));
-        let first = std::fs::File::create(&path).unwrap();
-        let second = std::fs::File::open(&path).unwrap();
-        assert!(try_lock(&first).unwrap());
-        assert!(!try_lock(&second).unwrap());
-        drop(first);
-        assert!(try_lock(&second).unwrap());
-        std::fs::remove_file(path).unwrap();
+    fn answers_leave_from_the_address_that_was_asked() {
+        let node = NodeUdp::bind(0).unwrap();
+        answers_from(&node, "127.0.0.1", "127.0.0.1");
+        answers_from(&node, "127.0.0.1", "127.0.0.2");
+        if node.v6 && UdpSocket::bind("[::1]:0").is_ok() {
+            answers_from(&node, "::1", "::1");
+        }
+    }
+
+    #[test]
+    fn works_without_ipv6() {
+        let node = NodeUdp::bind_v4(0).unwrap();
+        answers_from(&node, "127.0.0.1", "127.0.0.2");
     }
 }

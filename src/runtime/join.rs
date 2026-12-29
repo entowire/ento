@@ -10,6 +10,7 @@ use crate::keys::{DeviceKeyBackend, DiskDeviceKeyBackend, KeyProtection};
 use crate::ledger::{State, verify_join_pin};
 use crate::paxos::{PaxosNode, PaxosStore, SwitchResult, replay_chain};
 use crate::store::{DiskStore, NodeIdentity};
+use crate::sys;
 use crate::tls::export_auth_binding;
 use crate::tun::warn_ipv4_overlap;
 use crate::types::{
@@ -481,9 +482,9 @@ fn try_resume_committed_device(
 /// Check that `dir` is writable before touching the network (avoids failing after syncing).
 fn check_dir_writable(dir: &Path) -> Result<(), String> {
     if !dir.exists() {
-        std::fs::create_dir_all(dir).map_err(|e| {
+        sys::create_state_dir(dir).map_err(|e| {
             if e.kind() == io::ErrorKind::PermissionDenied {
-                format!("permission denied creating {} (run with sudo or pass --dir)", dir.display())
+                format!("permission denied creating {} (run it {} or pass --dir)", dir.display(), sys::WITH_RIGHTS)
             } else {
                 format!("cannot create {}: {e}", dir.display())
             }
@@ -501,8 +502,9 @@ fn check_dir_writable(dir: &Path) -> Result<(), String> {
             Ok(())
         }
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Err(format!(
-            "permission denied writing to {} (run with sudo or pass --dir)",
-            dir.display()
+            "permission denied writing to {} (run it {} or pass --dir)",
+            dir.display(),
+            sys::WITH_RIGHTS
         )),
         Err(e) => Err(format!("cannot write to {}: {e}", dir.display())),
     }
@@ -540,8 +542,8 @@ pub fn run_join(
     if id_path.exists() {
         let mut store = DiskStore::open(dir).map_err(|e| format!("open store: {e}"))?;
         let mut ident = store.load_identity().map_err(|e| {
-            if e.to_string().contains("Permission denied") {
-                format!("permission denied reading {} (run with sudo or pass --dir)", dir.display())
+            if e.to_string().contains(sys::NO_PERMISSION) {
+                format!("permission denied reading {} (run it {} or pass --dir)", dir.display(), sys::WITH_RIGHTS)
             } else {
                 format!("load identity: {e}")
             }
@@ -983,7 +985,7 @@ pub fn run_node_use(
     tpm_device: Option<&Path>,
 ) -> Result<(), String> {
     // Prefer letting the live running daemon perform the fetch (zero duplicate WG tunnel!)
-    if dir.join("ctl.sock").exists() {
+    if dir.join("ctl.sock").symlink_metadata().is_ok() {
         match ctl_call(
             dir,
             &CtlRequest::UseNode {

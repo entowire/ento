@@ -821,8 +821,9 @@ impl Daemon {
             }
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
                 return Err(format!(
-                    "permission denied accessing {} (run as root)",
-                    dir.display()
+                    "permission denied accessing {} (run it {})",
+                    dir.display(),
+                    sys::WITH_RIGHTS
                 ));
             }
             _ => {}
@@ -838,12 +839,15 @@ impl Daemon {
                 .open(&lock_path)
                 .map_err(|e| {
                     if e.kind() == io::ErrorKind::PermissionDenied {
-                        format!("permission denied accessing {} (run as root)", dir.display())
+                        format!("permission denied accessing {} (run it {})", dir.display(), sys::WITH_RIGHTS)
                     } else {
                         format!("open {}: {e}", lock_path.display())
                     }
                 })?;
-            if !sys::try_lock(&f).map_err(|e| format!("lock {}: {e}", lock_path.display()))? {
+            if let Err(e) = f.try_lock() {
+                if let std::fs::TryLockError::Error(e) = e {
+                    return Err(format!("lock {}: {e}", lock_path.display()));
+                }
                 return Err(format!(
                     "ento is already running for {} (stop it first or pass --dir)",
                     dir.display()
@@ -862,8 +866,8 @@ impl Daemon {
             DiskDeviceKeyBackend::with_protection(store.clone(), &protection)
                 .load_device_keys()
                 .map_err(|e| {
-                    if e.contains("Permission denied") {
-                        format!("permission denied reading {} (run as root)", dir.display())
+                    if e.contains(sys::NO_PERMISSION) {
+                        format!("permission denied reading {} (run it {})", dir.display(), sys::WITH_RIGHTS)
                     } else {
                         e
                     }

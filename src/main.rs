@@ -35,8 +35,21 @@ use ento::types::{
 
 const BIN_NAME: &str = env!("CARGO_BIN_NAME");
 const PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
-const DEFAULT_DIR: &str = "/var/lib/ento";
+use ento::sys::{DEFAULT_DIR, HOSTS_FILE, NAME_SERVICE};
 const ENTRY_LIFETIME_SECS: i64 = 86_400; // 24 hours (maximum allowed by protocol)
+
+#[cfg(windows)]
+const UP_NOTE: &str = "";
+#[cfg(not(windows))]
+const UP_NOTE: &str = "\nNote: if terminated hard (SIGKILL) while --exit is active, two policy rules\n\
+(table 51890) remain until the next 'ento up' removes them, and traffic\n\
+falls back to the main routing table once the TUN closes.";
+
+/// Commands that only one system has.
+#[cfg(windows)]
+const SYSTEM_COMMANDS: &str = "\n  service    Run ento as a Windows service";
+#[cfg(not(windows))]
+const SYSTEM_COMMANDS: &str = "";
 
 fn print_main_help() {
     println!(
@@ -73,7 +86,7 @@ Admins, keys & recovery:
 
 Infrastructure:
   relay      Run a stateless third-party blind TCP relay
-  release    Verify a signed release, or make one
+  release    Verify a signed release, or make one{SYSTEM_COMMANDS}
 
 Global options:
   -d, --dir DIR            State directory (default: {DEFAULT_DIR}, env: ENTO_DIR)
@@ -147,11 +160,8 @@ Options:
   --iface NAME           TUN interface name (default: ento0, or next free entoN)
   --exit DEVICE          Route Internet traffic through this exit device (its name or number)
   --name-as LABEL        Publish device names under LABEL.internal
-  --hosts                Use /etc/hosts instead of systemd-resolved (requires --name-as)
-
-Note: if terminated hard (SIGKILL) while --exit is active, two policy rules
-(table 51890) remain until the next 'ento up' removes them, and traffic
-falls back to the main routing table once the TUN closes.",
+  --hosts                Use {HOSTS_FILE} instead of {NAME_SERVICE} (requires --name-as)
+{UP_NOTE}",
         "status" => "\
 Show network height, devices, nodes, and active direct endpoints.
 
@@ -327,9 +337,24 @@ Options:
 
 Example:
   ento release verify ento-0.41.0.release ento_0.41.0-1_amd64.deb",
+        #[cfg(windows)]
+        "service" => "\
+Run ento as a Windows service, which starts with Windows.
+
+Usage:
+  ento service install [options of 'ento up']
+  ento service uninstall
+
+'install' also starts it again with other options; without options it uses none.
+Its output is in ento.log in the state directory.
+
+Example:
+  ento service install --name-as home",
         _ => return false,
     };
-    println!("{text}");
+    // The texts are the same on every system but for these names.
+    println!("{}", text.replace("{HOSTS_FILE}", HOSTS_FILE).replace("{NAME_SERVICE}", NAME_SERVICE)
+        .replace("{UP_NOTE}", UP_NOTE));
     true
 }
 
@@ -880,6 +905,8 @@ fn main() {
         "keys" => cmd_keys(&opts),
         "fido2" => cmd_fido2(&opts),
         "relay" => cmd_relay(&opts.rest),
+        #[cfg(windows)]
+        "service" => cmd_service(opts),
         "release" => cmd_release(&opts.rest),
         other => {
             eprintln!("ento: unknown command '{other}'\nRun 'ento --help' for usage.");
@@ -1192,9 +1219,67 @@ fn cmd_init(opts: &GlobalOpts) -> Result<(), String> {
     Ok(())
 }
 
+/// ento as a Windows service. What `up` gets is kept in the state directory, one option on each line.
+#[cfg(windows)]
+fn cmd_service(opts: GlobalOpts) -> Result<(), String> {
+    use ento::sys;
+    let file = opts.dir.join("service-options");
+    match opts.rest.split_first().map(|(sub, rest)| (sub.as_str(), rest)) {
+        Some(("install", up)) => {
+            if opts.dir != Path::new(DEFAULT_DIR) {
+                return Err(format!("the service uses {DEFAULT_DIR}; --dir is not possible"));
+            }
+            read_up_options(&opts.dir, up)?;
+            ento::store::atomic_write(&file, up.join("\n").as_bytes())
+                .map_err(|e| format!("write {}: {e}", file.display()))?;
+            sys::install_service()?;
+            if opts.dir.join("identity.json").exists() {
+                println!("The ento service is running and starts with Windows.");
+            } else {
+                println!("The ento service is installed. Join a network, then run 'ento service install' again.");
+            }
+            Ok(())
+        }
+        Some(("uninstall", [])) => {
+            sys::uninstall_service()?;
+            println!("The ento service is removed; {} stays.", opts.dir.display());
+            Ok(())
+        }
+        Some(("run", [])) => sys::run_service(
+            &opts.dir.join("ento.log"),
+            Box::new(move || {
+                if !opts.dir.join("identity.json").exists() {
+                    println!("This computer has not joined a network yet.");
+                    return Ok(());
+                }
+                let saved = match std::fs::read_to_string(&file) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                    r => r.map_err(|e| format!("read {}: {e}", file.display()))?,
+                };
+                up(&opts, &saved.lines().map(String::from).collect::<Vec<_>>())
+            }),
+        ),
+        _ => Err("usage: ento service install [options of 'up'] | uninstall".into()),
+    }
+}
+
 fn cmd_up(opts: &GlobalOpts) -> Result<(), String> {
-    let dir = &opts.dir;
-    let args = &opts.rest;
+    up(opts, &opts.rest)
+}
+
+/// What `ento up` was asked for.
+struct UpOptions {
+    iface: Option<String>,
+    active_exit: Option<u32>,
+    dns: Option<DnsOptions>,
+}
+
+fn up(opts: &GlobalOpts, args: &[String]) -> Result<(), String> {
+    let up = read_up_options(&opts.dir, args)?;
+    run_up(&opts.dir, up.iface.as_deref(), up.active_exit, opts.tpm_device.as_deref(), up.dns)
+}
+
+fn read_up_options(dir: &Path, args: &[String]) -> Result<UpOptions, String> {
     let mut iface: Option<String> = None;
     let mut active_exit: Option<u32> = None;
     let mut name_as: Option<String> = None;
@@ -1226,7 +1311,7 @@ fn cmd_up(opts: &GlobalOpts) -> Result<(), String> {
         }
         i += 1;
     }
-    let dns_opts = match name_as {
+    let dns = match name_as {
         Some(net_label) => Some(DnsOptions {
             net_label,
             force_hosts,
@@ -1234,13 +1319,7 @@ fn cmd_up(opts: &GlobalOpts) -> Result<(), String> {
         None if force_hosts => return Err("--hosts requires --name-as".into()),
         None => None,
     };
-    run_up(
-        dir,
-        iface.as_deref(),
-        active_exit,
-        opts.tpm_device.as_deref(),
-        dns_opts,
-    )
+    Ok(UpOptions { iface, active_exit, dns })
 }
 
 fn cmd_invite(opts: &GlobalOpts) -> Result<(), String> {
@@ -1969,11 +2048,11 @@ fn cmd_admin_passphrase(opts: &GlobalOpts, args: &[String]) -> Result<(), String
     }
     // A link stays a link: the file it names is replaced.
     let file = std::fs::canonicalize(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let owner = std::fs::metadata(&file).map_err(|e| e.to_string())?;
+    let owner = ento::sys::owner_of(&file).map_err(|e| e.to_string())?;
     let save = |kf: &EncryptedKeyFile| {
         kf.save(&file)?;
         // sudo must not take the file from its owner.
-        ento::sys::keep_owner(&file, &owner)
+        ento::sys::set_owner(&file, &owner)
             .map_err(|e| format!("{}: changed, but its owner was not kept: {e}", file.display()))
     };
     let old = EncryptedKeyFile::load(&file)?;
@@ -2415,7 +2494,7 @@ fn print_node_use_hints(dir: &Path) {
 
 fn apply_recover_entry(dir: &Path, entry: Entry, tpm_device: Option<&Path>) -> Result<(), String> {
     // Prefer live running daemon if ctl.sock is active; otherwise apply offline directly to dir/chain.bin.
-    if dir.join("ctl.sock").exists() {
+    if dir.join("ctl.sock").symlink_metadata().is_ok() {
         match ctl_call(
             dir,
             &CtlRequest::ApplyRecover {
@@ -2871,6 +2950,7 @@ fn cmd_fido2_check(opts: &GlobalOpts) -> Result<(), String> {
         discover_fido2_devices()
     };
 
+    ento::sys::hardware_keys()?;
     if devs.is_empty() {
         return Err(
             "no FIDO2 security keys found under /dev/hidraw* (plug in your Nitrokey/YubiKey and verify hidraw permissions)"

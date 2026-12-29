@@ -37,7 +37,7 @@ pub enum StoreError {
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), io::Error> {
     let parent = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => {
-            fs::create_dir_all(p)?;
+            crate::sys::create_state_dir(p)?;
             p
         }
         _ => Path::new("."),
@@ -259,7 +259,7 @@ pub struct DiskStore {
 impl DiskStore {
     pub fn open(dir: impl AsRef<Path>) -> Result<Self, StoreError> {
         let dir = dir.as_ref().to_path_buf();
-        fs::create_dir_all(&dir)?;
+        crate::sys::create_state_dir(&dir)?;
         let aux_path = dir.join("aux.json");
         let aux = match fs::read_to_string(&aux_path) {
             Ok(raw) => serde_json::from_str(&raw).map_err(|e| {

@@ -2,11 +2,10 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 
-use crate::sys;
+use crate::sys::{self, HOSTS_FILE, NAME_SERVICE};
 use crate::crypto::Hash;
 use crate::dns::{
-    NameTable, configure_resolved, domain_for_net, handle_dns_query, is_local_dns_client,
-    revert_resolved, update_hosts_file,
+    NameTable, domain_for_net, handle_dns_query, is_local_dns_client, update_hosts_file,
 };
 use crate::ledger::State;
 
@@ -95,7 +94,7 @@ impl DnsRuntime {
 
     pub(super) fn cleanup(&self, iface: &str) {
         match self.mode {
-            DnsMode::Resolved => revert_resolved(iface),
+            DnsMode::Resolved => sys::unroute_domain(iface, &self.domain),
             DnsMode::Hosts => {
                 let _ = self.remove_hosts();
             }
@@ -123,22 +122,22 @@ pub(super) fn setup_dns(
     });
 
     let (mode, udp) = match udp {
-        Ok(socket) if !opts.force_hosts => match configure_resolved(iface, v4, &domain) {
+        Ok(socket) if !opts.force_hosts => match sys::route_domain(iface, v4, &domain) {
             Ok(()) => {
-                println!("DNS: *.{domain} via systemd-resolved ({v4}:53)");
+                println!("DNS: *.{domain} via {NAME_SERVICE} ({v4}:53)");
                 (DnsMode::Resolved, Some(socket))
             }
             Err(e) => {
-                eprintln!("systemd-resolved unavailable ({e}); falling back to /etc/hosts");
+                eprintln!("{NAME_SERVICE} unavailable ({e}); falling back to {HOSTS_FILE}");
                 (DnsMode::Hosts, Some(socket))
             }
         },
         Ok(socket) => (DnsMode::Hosts, Some(socket)),
         Err(e) => {
             if opts.force_hosts {
-                eprintln!("DNS UDP bind failed ({e}); continuing with /etc/hosts only");
+                eprintln!("DNS UDP bind failed ({e}); continuing with {HOSTS_FILE} only");
             } else {
-                eprintln!("DNS UDP bind failed ({e}); falling back to /etc/hosts");
+                eprintln!("DNS UDP bind failed ({e}); falling back to {HOSTS_FILE}");
             }
             (DnsMode::Hosts, None)
         }
@@ -146,8 +145,8 @@ pub(super) fn setup_dns(
 
     let (hosts_path, lock_path) = if mode == DnsMode::Hosts {
         (
-            Some(PathBuf::from("/etc/hosts")),
-            Some(PathBuf::from("/run/ento-hosts.lock")),
+            Some(PathBuf::from(HOSTS_FILE)),
+            Some(PathBuf::from(sys::HOSTS_LOCK)),
         )
     } else {
         (None, None)
@@ -165,9 +164,9 @@ pub(super) fn setup_dns(
     };
     if mode == DnsMode::Hosts {
         match runtime.update_hosts() {
-            Ok(()) => println!("DNS: *.{} via /etc/hosts", runtime.domain),
+            Ok(()) => println!("DNS: *.{} via {HOSTS_FILE}", runtime.domain),
             Err(e) => {
-                eprintln!("DNS hosts setup failed ({e}); continuing VPN without /etc/hosts names");
+                eprintln!("DNS hosts setup failed ({e}); continuing VPN without {HOSTS_FILE} names");
                 runtime.hosts_path = None;
                 runtime.lock_path = None;
             }

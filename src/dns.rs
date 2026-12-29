@@ -3,7 +3,6 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
-use std::process::Command;
 
 use crate::crypto::ula_ipv6;
 use crate::ledger::State;
@@ -192,7 +191,7 @@ impl HostsFileLock {
             .create(true)
             .open(path)
             .map_err(|e| format!("cannot open lock {}: {e}", path.display()))?;
-        crate::sys::lock(&file).map_err(|e| format!("cannot lock {}: {e}", path.display()))?;
+        file.lock().map_err(|e| format!("cannot lock {}: {e}", path.display()))?;
         Ok(Self { _file: file })
     }
 }
@@ -236,53 +235,6 @@ pub fn update_hosts_file(
     file.sync_all()
         .map_err(|e| format!("cannot sync {}: {e}", hosts_path.display()))?;
     Ok(())
-}
-
-fn run_resolvectl(args: &[&str]) -> Result<(), String> {
-    let output = Command::new("resolvectl")
-        .args(args)
-        .output()
-        .map_err(|e| format!("cannot run resolvectl {}: {e}", args.join(" ")))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stderr = stderr.trim();
-        return Err(if stderr.is_empty() {
-            format!("resolvectl {} exited with {}", args.join(" "), output.status)
-        } else {
-            format!("resolvectl {} failed: {stderr}", args.join(" "))
-        });
-    }
-    Ok(())
-}
-
-/// Configure systemd-resolved to use ento's DNS server for one domain.
-pub fn configure_resolved(iface: &str, local_v4: Ipv4Addr, domain: &str) -> Result<(), String> {
-    let address = local_v4.to_string();
-    run_resolvectl(&["dns", iface, &address])?;
-    let route_domain = format!("~{domain}");
-    if let Err(e) = run_resolvectl(&["domain", iface, &route_domain]) {
-        revert_resolved(iface);
-        return Err(e);
-    }
-    // This setting is optional; the two required settings above determine
-    // whether resolved configuration succeeded.
-    let _ = Command::new("resolvectl")
-        .args(["default-route", iface, "no"])
-        .output();
-    let _ = Command::new("resolvectl")
-        .args(["dnssec", iface, "no"])
-        .output();
-    let _ = Command::new("resolvectl")
-        .args(["dnsovertls", iface, "no"])
-        .output();
-    Ok(())
-}
-
-/// Best-effort removal of resolved settings for an interface.
-pub fn revert_resolved(iface: &str) {
-    let _ = Command::new("resolvectl")
-        .args(["revert", iface])
-        .output();
 }
 
 fn ipv4_arpa(ip: Ipv4Addr) -> String {

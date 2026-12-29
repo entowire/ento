@@ -172,7 +172,7 @@ impl CtapHidChannel {
     }
 
     fn read_packet(&mut self, timeout_ms: i32) -> Result<Option<[u8; 64]>, String> {
-        if !sys::readable_within(sys::source_of(&self.file), timeout_ms)
+        if !sys::readable_within(&self.file, timeout_ms)
             .map_err(|e| format!("HID poll error: {e}"))?
         {
             return Ok(None);
@@ -679,6 +679,7 @@ fn parse_make_cred_authdata(auth_data: &[u8]) -> Result<([u8; 16], Vec<u8>, bool
 }
 
 fn select_device(explicit: Option<&Path>) -> Result<Fido2DeviceEntry, String> {
+    sys::hardware_keys()?;
     if let Some(p) = explicit {
         let s = p.to_string_lossy().into_owned();
         return Ok(Fido2DeviceEntry {
@@ -946,6 +947,7 @@ pub fn unlock_hmac_secret<F>(
 where
     F: FnMut(&str) -> Result<String, String>,
 {
+    sys::hardware_keys()?;
     let candidates = if let Some(p) = explicit_dev {
         vec![Fido2DeviceEntry {
             path: p.to_string_lossy().into_owned(),

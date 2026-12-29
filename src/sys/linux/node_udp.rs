@@ -12,13 +12,13 @@ use super::{Source, bind_udp, source_of};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UdpPath {
     pub remote: SocketAddr,
-    local: Option<IpAddr>,
+    pub(crate) local: Option<IpAddr>,
 }
 
 pub struct NodeUdp {
     sock: std::net::UdpSocket,
     /// One IPv6 socket takes both families; a kernel without IPv6 gets an IPv4 one.
-    v6: bool,
+    pub(crate) v6: bool,
     pub port: u16,
 }
 
@@ -34,7 +34,7 @@ impl NodeUdp {
         }
     }
 
-    fn bind_v4(port: u16) -> io::Result<Self> {
+    pub(crate) fn bind_v4(port: u16) -> io::Result<Self> {
         let sock = bind_udp(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)), false)?;
         Self::with_packet_info(sock, false)
     }
@@ -196,49 +196,5 @@ fn put_control<T>(msg: &mut libc::msghdr, control: &mut Control, level: i32, kin
         (*c).cmsg_type = kind;
         (*c).cmsg_len = libc::CMSG_LEN(len) as _;
         libc::CMSG_DATA(c).cast::<T>().write_unaligned(value);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::net::UdpSocket;
-    use std::time::Duration;
-
-    /// A connected client only accepts an answer from the address that it asked.
-    fn answers_from(node: &NodeUdp, client: &str, asked: &str) {
-        let c = UdpSocket::bind((client, 0)).unwrap();
-        c.connect((asked, node.port)).unwrap();
-        c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        c.send(b"question").unwrap();
-        let mut buf = [0u8; 100];
-        let (n, path) = (0..200)
-            .find_map(|_| {
-                std::thread::sleep(Duration::from_millis(5));
-                node.recv(&mut buf).ok()
-            })
-            .expect("the question arrives");
-        assert_eq!(&buf[..n], b"question");
-        assert_eq!(path.remote, c.local_addr().unwrap());
-        assert_eq!(path.local, Some(asked.parse().unwrap()));
-        node.send(b"answer", &path).unwrap();
-        let n = c.recv(&mut buf).expect("the answer arrives");
-        assert_eq!(&buf[..n], b"answer");
-    }
-
-    #[test]
-    fn answers_leave_from_the_address_that_was_asked() {
-        let node = NodeUdp::bind(0).unwrap();
-        answers_from(&node, "127.0.0.1", "127.0.0.1");
-        answers_from(&node, "127.0.0.1", "127.0.0.2");
-        if node.v6 && UdpSocket::bind("[::1]:0").is_ok() {
-            answers_from(&node, "::1", "::1");
-        }
-    }
-
-    #[test]
-    fn works_without_ipv6() {
-        let node = NodeUdp::bind_v4(0).unwrap();
-        answers_from(&node, "127.0.0.1", "127.0.0.2");
     }
 }

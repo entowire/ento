@@ -113,6 +113,7 @@ pub struct Tpm2 {
 
 impl Tpm2 {
     pub fn open(path: &str) -> Result<Self, String> {
+        crate::sys::hardware_keys()?;
         let meta = std::fs::metadata(path).map_err(|e| {
             if e.kind() == io::ErrorKind::NotFound {
                 format!("TPM device {path} not found (no TPM 2.0 present, or pass --tpm-device PATH)")
@@ -719,7 +720,7 @@ fn unseal_device_keys_with_tpm(
     keys
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;

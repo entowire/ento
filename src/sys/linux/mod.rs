@@ -12,15 +12,23 @@ use std::time::Duration;
 
 use super::{Interest, InterfaceAddress};
 
+mod names;
 mod node_udp;
 mod socket;
 mod terminal;
 mod tunnel;
 
+pub use names::*;
 pub use node_udp::{NodeUdp, UdpPath};
 pub use socket::*;
 pub use terminal::read_hidden_line;
 pub use tunnel::{TunDevice, cleanup_exit_policy_routing, iface_exists, ipv4_routes};
+
+pub const DEFAULT_DIR: &str = "/var/lib/ento";
+/// How a person gets the rights that ento needs.
+pub const WITH_RIGHTS: &str = "as root";
+/// Part of an error's text if the person has too few rights.
+pub const NO_PERMISSION: &str = "Permission denied";
 
 /// A tunnel that an app hands over, as the system gives it to the app.
 pub type ProvidedTunnel = OwnedFd;
@@ -131,25 +139,6 @@ pub fn time_suspended() -> Duration {
     read(libc::CLOCK_BOOTTIME).saturating_sub(awake)
 }
 
-/// Waits until nobody else holds the lock. It ends when the file is closed.
-pub fn lock(file: &File) -> io::Result<()> {
-    match unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } {
-        0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
-    }
-}
-
-/// `false` if somebody else holds the lock.
-pub fn try_lock(file: &File) -> io::Result<bool> {
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-        return Ok(true);
-    }
-    match io::Error::last_os_error() {
-        e if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
-        e => Err(e),
-    }
-}
-
 pub fn interface_addresses() -> Vec<InterfaceAddress> {
     let mut out = Vec::new();
     let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
@@ -181,23 +170,28 @@ pub fn interface_addresses() -> Vec<InterfaceAddress> {
             }
             _ => continue,
         };
-        let interface = unsafe { std::ffi::CStr::from_ptr(a.ifa_name) };
+        let interface = unsafe { std::ffi::CStr::from_ptr(a.ifa_name) }.to_string_lossy().into_owned();
         out.push(InterfaceAddress {
-            interface: interface.to_string_lossy().into_owned(),
             up: flags & libc::IFF_UP != 0,
+            tunnel: is_tunnel(&interface),
             ip,
             prefix_len,
+            interface,
         });
     }
     unsafe { libc::freeifaddrs(list) };
     out
 }
 
-/// Whether the interface is a tunnel such as ours, without a link of its own.
-pub fn is_tunnel(interface: &str) -> bool {
+fn is_tunnel(interface: &str) -> bool {
     const ARPHRD_NONE: &str = "65534";
     std::fs::read_to_string(format!("/sys/class/net/{interface}/type"))
         .is_ok_and(|kind| kind.trim() == ARPHRD_NONE)
+}
+
+/// Creates the directory for the state, if it is not there.
+pub fn create_state_dir(dir: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(dir)
 }
 
 /// Listens where only this user can connect. What an ento that ended left there is replaced.
@@ -221,14 +215,25 @@ pub fn readable_by_others(path: &Path) -> Option<String> {
         .then(|| format!("other users can read it (mode {mode:03o}); use 'chmod 600'"))
 }
 
-/// Gives a file that was replaced back to the owner that `before` tells.
-pub fn keep_owner(path: &Path, before: &std::fs::Metadata) -> io::Result<()> {
-    std::os::unix::fs::chown(path, Some(before.uid()), Some(before.gid()))
+/// Who owns a file.
+pub struct Owner(u32, u32);
+
+pub fn owner_of(path: &Path) -> io::Result<Owner> {
+    std::fs::metadata(path).map(|m| Owner(m.uid(), m.gid()))
+}
+
+pub fn set_owner(path: &Path, owner: &Owner) -> io::Result<()> {
+    std::os::unix::fs::chown(path, Some(owner.0), Some(owner.1))
+}
+
+/// Whether security keys and the TPM can be used on this system.
+pub fn hardware_keys() -> Result<(), String> {
+    Ok(())
 }
 
 /// Whether there is something to read within this time.
-pub fn readable_within(source: Source, timeout_ms: i32) -> io::Result<bool> {
-    let mut fd = libc::pollfd { fd: source, events: libc::POLLIN, revents: 0 };
+pub fn readable_within(file: &File, timeout_ms: i32) -> io::Result<bool> {
+    let mut fd = libc::pollfd { fd: file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
     match unsafe { libc::poll(&mut fd, 1, timeout_ms) } {
         0 => Ok(false),
         1.. => Ok(true),
