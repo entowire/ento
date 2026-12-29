@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::Command;
 
@@ -180,8 +179,9 @@ pub fn apply_hosts_block(existing: &str, domain: &str, body: Option<&str>) -> St
     out
 }
 
+/// Ends when it is dropped, because that closes the file.
 struct HostsFileLock {
-    file: fs::File,
+    _file: fs::File,
 }
 
 impl HostsFileLock {
@@ -192,23 +192,8 @@ impl HostsFileLock {
             .create(true)
             .open(path)
             .map_err(|e| format!("cannot open lock {}: {e}", path.display()))?;
-        // SAFETY: `file` owns a valid descriptor for the duration of this call.
-        let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-        if result != 0 {
-            return Err(format!(
-                "cannot lock {}: {}",
-                path.display(),
-                std::io::Error::last_os_error()
-            ));
-        }
-        Ok(Self { file })
-    }
-}
-
-impl Drop for HostsFileLock {
-    fn drop(&mut self) {
-        // SAFETY: the descriptor is still open while `Drop` runs.
-        let _ = unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+        crate::sys::lock(&file).map_err(|e| format!("cannot lock {}: {e}", path.display()))?;
+        Ok(Self { _file: file })
     }
 }
 

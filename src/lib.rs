@@ -15,6 +15,7 @@ pub mod psk;
 pub mod release;
 pub mod runtime;
 pub mod store;
+pub mod sys;
 pub mod tls;
 pub mod tpm;
 pub mod tun;

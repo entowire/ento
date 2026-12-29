@@ -26,7 +26,6 @@ use tunnel_dns::{TunnelDns, dns_address};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -55,6 +54,7 @@ use crate::host::Host;
 use crate::ledger::State;
 use crate::limits::{RELAY_PACKET_DROP_QUEUE_BYTES, SESSION_MAX_QUEUED_TX_BYTES};
 use crate::paxos::{FreshnessTracker, PaxosNode};
+use crate::sys::{self, Interest, Source};
 use crate::psk::PskManager;
 use crate::store::DiskStore;
 use crate::tls::{build_client_config, build_server_config, export_auth_binding, export_reflex};
@@ -75,42 +75,7 @@ enum TunSource<'a> {
     Provided { host: Arc<dyn Host>, name_as: Option<&'a str> },
 }
 
-static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 static NETWORK_CHANGED: AtomicBool = AtomicBool::new(false);
-
-extern "C" fn handle_stop_signal(_: libc::c_int) {
-    STOP_REQUESTED.store(true, Ordering::SeqCst);
-}
-
-fn install_stop_handlers() {
-    STOP_REQUESTED.store(false, Ordering::SeqCst);
-    unsafe {
-        let mut sa: libc::sigaction = std::mem::zeroed();
-        sa.sa_sigaction = handle_stop_signal as *const () as usize;
-        libc::sigemptyset(&mut sa.sa_mask);
-        sa.sa_flags = 0; // no SA_RESTART so poll() returns EINTR immediately on SIGTERM/SIGINT
-        libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
-        libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
-    }
-}
-
-pub(super) fn poll_events(fds: &[(i32, i16)], timeout_ms: i32) {
-    let mut pfds: Vec<libc::pollfd> = fds
-        .iter()
-        .map(|&(fd, events)| libc::pollfd {
-            fd,
-            events,
-            revents: 0,
-        })
-        .collect();
-    if pfds.is_empty() {
-        std::thread::sleep(Duration::from_millis(timeout_ms.max(1) as u64));
-        return;
-    }
-    unsafe {
-        libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, timeout_ms);
-    }
-}
 
 const RESOLVER_TTL_SECS: u64 = 60;
 const RESOLVER_MIN_REFRESH_SECS: u64 = 5;
@@ -125,28 +90,14 @@ struct AsyncResolver {
     cache: BTreeMap<HostPort, (SocketAddr, Instant)>,
     inflight: BTreeSet<HostPort>,
     last_attempt: BTreeMap<HostPort, Instant>,
-    wake_rx: Option<std::os::fd::OwnedFd>,
+    wake_up: Option<sys::WakeUp>,
 }
 
 impl AsyncResolver {
     fn new() -> Self {
-        use std::os::fd::FromRawFd;
         let (req_tx, req_rx) = std::sync::mpsc::sync_channel::<HostPort>(64);
         let (res_tx, res_rx) = std::sync::mpsc::channel::<(HostPort, Option<SocketAddr>)>();
-        let mut pipe_fds = [-1i32; 2];
-        let (wake_rx, wake_tx) = if unsafe {
-            libc::pipe2(pipe_fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC)
-        } == 0
-        {
-            unsafe {
-                (
-                    Some(std::os::fd::OwnedFd::from_raw_fd(pipe_fds[0])),
-                    Some(std::os::fd::OwnedFd::from_raw_fd(pipe_fds[1])),
-                )
-            }
-        } else {
-            (None, None)
-        };
+        let (waker, wake_up) = sys::wake_pair().ok().unzip();
         let _ = std::thread::Builder::new()
             .name("ento-dns-lookup".into())
             .spawn(move || {
@@ -155,11 +106,8 @@ impl AsyncResolver {
                     if res_tx.send((hp, res)).is_err() {
                         break;
                     }
-                    if let Some(ref wfd) = wake_tx {
-                        let b: u8 = 1;
-                        let _ = unsafe {
-                            libc::write(wfd.as_raw_fd(), (&b as *const u8).cast(), 1)
-                        };
+                    if let Some(w) = &waker {
+                        w.wake();
                     }
                 }
             });
@@ -169,12 +117,12 @@ impl AsyncResolver {
             cache: BTreeMap::new(),
             inflight: BTreeSet::new(),
             last_attempt: BTreeMap::new(),
-            wake_rx,
+            wake_up,
         }
     }
 
-    fn wake_fd(&self) -> Option<i32> {
-        self.wake_rx.as_ref().map(|f| f.as_raw_fd())
+    fn source(&self) -> Option<Source> {
+        self.wake_up.as_ref().map(|w| w.source())
     }
 
     fn is_inflight(&self, hp: &HostPort) -> bool {
@@ -205,20 +153,8 @@ impl AsyncResolver {
     }
 
     fn poll_results(&mut self) -> bool {
-        if let Some(ref rfd) = self.wake_rx {
-            let mut drain = [0u8; 64];
-            loop {
-                let n = unsafe {
-                    libc::read(
-                        rfd.as_raw_fd(),
-                        drain.as_mut_ptr().cast(),
-                        drain.len(),
-                    )
-                };
-                if n <= 0 {
-                    break;
-                }
-            }
+        if let Some(w) = &self.wake_up {
+            w.clear();
         }
         let mut changed = false;
         while let Ok((hp, res)) = self.res_rx.try_recv() {
@@ -447,8 +383,8 @@ impl ClientControlSession {
         self.udp_rx_count = self.udp_rx_count.saturating_add(1);
     }
 
-    fn raw_fd(&self) -> i32 {
-        self.udp.as_raw_fd()
+    fn source(&self) -> Source {
+        sys::source_of(&self.udp)
     }
 
     /// Milliseconds until this session's TCP timers next need a pump.
@@ -909,8 +845,7 @@ impl Daemon {
                         format!("open {}: {e}", lock_path.display())
                     }
                 })?;
-            let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            if rc != 0 {
+            if !sys::try_lock(&f).map_err(|e| format!("lock {}: {e}", lock_path.display()))? {
                 return Err(format!(
                     "ento is already running for {} (stop it first or pass --dir)",
                     dir.display()
@@ -1113,7 +1048,7 @@ impl Daemon {
             dns,
             tunnel_dns,
             last_tun_packet: Instant::now(),
-            suspended: time_suspended(),
+            suspended: sys::time_suspended(),
             tun_buf: [0u8; 2048],
             udp_buf: [0u8; 2048],
             _lock_file,
@@ -1121,7 +1056,7 @@ impl Daemon {
     }
 
     fn run(&mut self) -> Result<(), String> {
-        while !STOP_REQUESTED.load(Ordering::SeqCst) {
+        while !sys::stop_requested() {
             let now = now_unix();
             let now_ms = self.start.elapsed().as_millis() as i64;
             let mut did_work = self.resolver.poll_results();
@@ -1677,7 +1612,7 @@ impl Daemon {
     // D. Trigger direct-path probes (immediately when due), watch network changes, and PSK offers
     fn pump_direct_and_psk(&mut self, is_node: bool, now: i64, my_blind: &Option<HostPort>) {
         // `Instant` stands still while the machine sleeps, but the other side's clocks do not.
-        let suspended = time_suspended();
+        let suspended = sys::time_suspended();
         let slept = suspended.saturating_sub(self.suspended) >= Duration::from_secs(10);
         self.suspended = suspended;
         // An app tells us about changes; asking for the addresses every second costs battery.
@@ -2016,46 +1951,43 @@ impl Daemon {
     }
 
     fn wait_for_events(&mut self) {
-        let mut pfds =
+        let mut sources =
             Vec::with_capacity(9 + self.peer_node_conns.len() + self.blind_conns.len());
-        pfds.push((self.tun.raw_fd(), libc::POLLIN));
-        pfds.push((self.data_udp.as_raw_fd(), libc::POLLIN));
-        pfds.push((self.ctl_listener.as_raw_fd(), libc::POLLIN));
-        if let Some(fd) = self.resolver.wake_fd() {
-            pfds.push((fd, libc::POLLIN));
+        sources.push((self.tun.source(), Interest::Read));
+        sources.push((sys::source_of(&self.data_udp), Interest::Read));
+        sources.push((sys::source_of(&self.ctl_listener), Interest::Read));
+        if let Some(source) = self.resolver.source() {
+            sources.push((source, Interest::Read));
         }
-        if let Some(fd) = self.dns.as_ref().and_then(|d| d.fd()) {
-            pfds.push((fd, libc::POLLIN));
+        if let Some(source) = self.dns.as_ref().and_then(|d| d.source()) {
+            sources.push((source, Interest::Read));
         }
         if let Some(ref dns) = self.tunnel_dns {
-            pfds.push((dns.fd(), libc::POLLIN));
+            sources.push((dns.source(), Interest::Read));
         }
         if let Some(ref u) = self.node_ctrl_udp {
-            pfds.push((u.as_raw_fd(), libc::POLLIN));
+            sources.push((u.source(), Interest::Read));
         }
         if let Some((_, ref s, _)) = self.client_sess {
-            pfds.push((s.raw_fd(), libc::POLLIN));
+            sources.push((s.source(), Interest::Read));
         }
-        if let Some(fd) = self
+        if let Some(source) = self
             .pending_node_use
             .as_ref()
             .and_then(|pnu| pnu.sess.as_ref())
-            .map(|s| s.raw_fd())
+            .map(|s| s.source())
         {
-            pfds.push((fd, libc::POLLIN));
+            sources.push((source, Interest::Read));
         }
         for c in self.peer_node_conns.values() {
-            pfds.push((c.sess.raw_fd(), libc::POLLIN));
+            sources.push((c.sess.source(), Interest::Read));
         }
         for o in self.other_nodes.values() {
-            pfds.push((o.sess.raw_fd(), libc::POLLIN));
+            sources.push((o.sess.source(), Interest::Read));
         }
         for rc in self.blind_conns.values() {
-            let mut ev = libc::POLLIN;
-            if rc.wants_write() {
-                ev |= libc::POLLOUT;
-            }
-            pfds.push((rc.raw_fd(), ev));
+            let interest = if rc.wants_write() { Interest::ReadWrite } else { Interest::Read };
+            sources.push((rc.source(), interest));
         }
 
         let ctrl_ready = self.paxos.is_node()
@@ -2085,7 +2017,7 @@ impl Daemon {
                     || (s.auth_sent && s.peer.is_none())
             });
         let timeout_ms = if fast { 5 } else { self.idle_wait_ms() };
-        poll_events(&pfds, timeout_ms);
+        sys::wait(&sources, timeout_ms);
     }
 
     // Clean shutdown on SIGTERM / SIGINT: remove exit policy rules, installed subnet routes, and ctl.sock
@@ -2188,7 +2120,7 @@ pub fn run_up(
     tpm_device: Option<&Path>,
     dns_opts: Option<DnsOptions>,
 ) -> Result<(), String> {
-    install_stop_handlers();
+    sys::catch_stop_signals();
     cleanup_exit_policy_routing();
     let mut daemon = Daemon::start(
         dir,
@@ -2210,7 +2142,7 @@ pub fn run_provided(
     name_as: Option<&str>,
     host: Arc<dyn Host>,
 ) -> Result<(), String> {
-    STOP_REQUESTED.store(false, Ordering::SeqCst);
+    sys::set_stop(false);
     let source = TunSource::Provided { host, name_as };
     let mut daemon = Daemon::start(dir, source, active_exit, None, None)?;
     let res = daemon.run();
@@ -2220,23 +2152,12 @@ pub fn run_provided(
 
 /// Make the running `run_up` or `run_provided` return; it notices within a second.
 pub fn request_stop() {
-    STOP_REQUESTED.store(true, Ordering::SeqCst);
+    sys::set_stop(true);
 }
 
 /// Tell the running `run_provided` that the system moved to another network or address.
 pub fn network_changed() {
     NETWORK_CHANGED.store(true, Ordering::SeqCst);
-}
-
-/// How long this machine has slept since it started.
-fn time_suspended() -> Duration {
-    let read = |clock| {
-        let mut t: libc::timespec = unsafe { std::mem::zeroed() };
-        unsafe { libc::clock_gettime(clock, &mut t) };
-        Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
-    };
-    let awake = read(libc::CLOCK_MONOTONIC);
-    read(libc::CLOCK_BOOTTIME).saturating_sub(awake)
 }
 
 fn find_dst_peer(

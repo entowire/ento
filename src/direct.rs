@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
+use crate::sys;
 use crate::crypto::{Hash, SigningKey, derive_punch_key};
 use crate::ledger::State;
 use crate::types::{
@@ -82,18 +83,6 @@ pub fn is_valid_via(via: &Via, state: &State) -> bool {
     true
 }
 
-const ARPHRD_NONE: u16 = 65534;
-
-fn is_tunnel_iface_type(raw: &str) -> bool {
-    raw.trim().parse::<u16>().ok() == Some(ARPHRD_NONE)
-}
-
-fn is_tunnel_interface(name: &str) -> bool {
-    std::fs::read_to_string(format!("/sys/class/net/{name}/type"))
-        .ok()
-        .is_some_and(|raw| is_tunnel_iface_type(&raw))
-}
-
 /// Whether our packets go through a router that translates addresses. Only then openers are of use, and
 /// only then they are safe: one that reaches the other router before its device sent anything occupies the
 /// port there, and that device gets another one, towards everybody.
@@ -121,40 +110,17 @@ pub fn gather_local_candidates(
     if data_port == 0 {
         return out;
     }
-    let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
-    if unsafe { libc::getifaddrs(&mut ifap) } == 0 {
-        let mut cur = ifap;
-        while !cur.is_null() {
-            let ifa = unsafe { &*cur };
-            cur = ifa.ifa_next;
-            let flags = ifa.ifa_flags as i32;
-            if (flags & libc::IFF_UP) == 0 || (flags & libc::IFF_LOOPBACK) != 0 {
-                continue;
-            }
-            if ifa.ifa_name.is_null() || ifa.ifa_addr.is_null() {
-                continue;
-            }
-            let name = unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) }
-                .to_string_lossy();
-            if name == exclude_iface || is_tunnel_interface(&name) {
-                continue;
-            }
-            let sa = unsafe { &*ifa.ifa_addr };
-            if sa.sa_family as i32 == libc::AF_INET {
-                let sin = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
-                let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
-                if !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified() && !ip.is_multicast() {
-                    let cand = IpPort::Ipv4 {
-                        ip: ip.octets(),
-                        port: data_port,
-                    };
-                    if !out.contains(&cand) {
-                        out.push(cand);
-                    }
-                }
+    for a in sys::interface_addresses() {
+        let IpAddr::V4(ip) = a.ip else { continue };
+        if !a.up || a.interface == exclude_iface || sys::is_tunnel(&a.interface) {
+            continue;
+        }
+        if !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified() && !ip.is_multicast() {
+            let cand = IpPort::Ipv4 { ip: ip.octets(), port: data_port };
+            if !out.contains(&cand) {
+                out.push(cand);
             }
         }
-        unsafe { libc::freeifaddrs(ifap) };
     }
     out.truncate(MAX_PUNCH_CANDIDATES);
     out
@@ -164,61 +130,25 @@ pub fn gather_local_candidates(
 /// as `exit_local_excludes` per section 5 ("what the exit reaches other than by its default route").
 pub fn gather_local_prefixes(exclude_iface: &str) -> Vec<Prefix> {
     let mut out = Vec::new();
-    let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
-    if unsafe { libc::getifaddrs(&mut ifap) } == 0 {
-        let mut cur = ifap;
-        while !cur.is_null() {
-            let ifa = unsafe { &*cur };
-            cur = ifa.ifa_next;
-            let flags = ifa.ifa_flags as i32;
-            if (flags & libc::IFF_UP) == 0 || (flags & libc::IFF_LOOPBACK) != 0 {
-                continue;
+    for a in sys::interface_addresses() {
+        let Some(len) = a.prefix_len.filter(|&len| a.up && len > 0 && a.interface != exclude_iface) else {
+            continue;
+        };
+        let prefix = match a.ip {
+            IpAddr::V4(ip) => {
+                let net = u32::from(ip) & (u32::MAX << (32 - len));
+                Prefix4::new(net.to_be_bytes(), len).map(Prefix::V4)
             }
-            if ifa.ifa_name.is_null() || ifa.ifa_addr.is_null() || ifa.ifa_netmask.is_null() {
-                continue;
+            IpAddr::V6(ip) => {
+                let net = u128::from(ip) & (u128::MAX << (128 - len));
+                Prefix6::new(net.to_be_bytes(), len).map(Prefix::V6)
             }
-            let name = unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) }.to_string_lossy();
-            if name == exclude_iface {
-                continue;
-            }
-            let sa = unsafe { &*ifa.ifa_addr };
-            match sa.sa_family as i32 {
-                libc::AF_INET => {
-                    let sin = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
-                    let mask = unsafe { &*(ifa.ifa_netmask as *const libc::sockaddr_in) };
-                    let ip_u32 = u32::from_be(sin.sin_addr.s_addr);
-                    let mask_u32 = u32::from_be(mask.sin_addr.s_addr);
-                    let len = mask_u32.leading_ones() as u8;
-                    if len > 0 && len <= 32 {
-                        let net = (ip_u32 & mask_u32).to_be_bytes();
-                        if let Ok(p4) = Prefix4::new(net, len) {
-                            let p = Prefix::V4(p4);
-                            if !out.contains(&p) {
-                                out.push(p);
-                            }
-                        }
-                    }
-                }
-                libc::AF_INET6 => {
-                    let sin6 = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in6) };
-                    let mask6 = unsafe { &*(ifa.ifa_netmask as *const libc::sockaddr_in6) };
-                    let ip_u128 = u128::from_be_bytes(sin6.sin6_addr.s6_addr);
-                    let mask_u128 = u128::from_be_bytes(mask6.sin6_addr.s6_addr);
-                    let len = mask_u128.leading_ones() as u8;
-                    if len > 0 && len <= 128 {
-                        let net = (ip_u128 & mask_u128).to_be_bytes();
-                        if let Ok(p6) = Prefix6::new(net, len) {
-                            let p = Prefix::V6(p6);
-                            if !out.contains(&p) {
-                                out.push(p);
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
+        };
+        if let Ok(p) = prefix
+            && !out.contains(&p)
+        {
+            out.push(p);
         }
-        unsafe { libc::freeifaddrs(ifap) };
     }
     out
 }
@@ -1253,15 +1183,6 @@ mod tests {
         let p2 = mgr.build_punch(2, via, cands, 1_700_000_000).unwrap();
         assert!(p2.time > p1.time);
         assert!(mgr.peers_needing_punch().is_empty());
-    }
-
-    #[test]
-    fn test_is_tunnel_iface_type() {
-        assert!(is_tunnel_iface_type("65534"));
-        assert!(is_tunnel_iface_type("65534\n"));
-        assert!(!is_tunnel_iface_type("1\n"));
-        assert!(!is_tunnel_iface_type("772\n"));
-        assert!(!is_tunnel_iface_type(""));
     }
 
     #[test]

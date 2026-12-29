@@ -4,7 +4,6 @@
 
 use std::io::{self, Read, Write};
 use std::net::{Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -14,6 +13,7 @@ use crate::crypto::{Hash, ula_ipv6};
 use crate::dns::{NameTable, domain_for_net, handle_dns_query};
 use crate::host::Host;
 use crate::ledger::State;
+use crate::sys::{self, Source, WakeUp, Waker};
 
 const MAX_FORWARDED: usize = 64;
 const SERVERS_TRIED: usize = 3;
@@ -36,19 +36,14 @@ pub(super) struct TunnelDns {
     forwarded: Arc<AtomicUsize>,
     replies: Receiver<Vec<u8>>,
     reply_tx: Sender<Vec<u8>>,
-    wake_rx: OwnedFd,
-    wake_tx: Arc<OwnedFd>,
+    waker: Waker,
+    wake_up: WakeUp,
 }
 
 impl TunnelDns {
     pub(super) fn new(label: &str, state: &State, host: Arc<dyn Host>) -> Result<Self, String> {
         let domain = domain_for_net(label)?;
-        let mut fds = [-1i32; 2];
-        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } != 0 {
-            return Err(format!("DNS pipe: {}", io::Error::last_os_error()));
-        }
-        let (wake_rx, wake_tx) =
-            unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        let (waker, wake_up) = sys::wake_pair().map_err(|e| format!("DNS wake-up: {e}"))?;
         let (reply_tx, replies) = channel();
         Ok(Self {
             address: dns_address(&state.network),
@@ -59,13 +54,13 @@ impl TunnelDns {
             forwarded: Arc::new(AtomicUsize::new(0)),
             replies,
             reply_tx,
-            wake_rx,
-            wake_tx: Arc::new(wake_tx),
+            waker,
+            wake_up,
         })
     }
 
-    pub(super) fn fd(&self) -> i32 {
-        self.wake_rx.as_raw_fd()
+    pub(super) fn source(&self) -> Source {
+        self.wake_up.source()
     }
 
     /// Whether a packet from the tunnel is for this server, so for no device.
@@ -90,8 +85,7 @@ impl TunnelDns {
 
     /// Answers of other servers that arrived, as packets for the tunnel.
     pub(super) fn take_replies(&mut self) -> Vec<Vec<u8>> {
-        let mut drain = [0u8; 64];
-        while unsafe { libc::read(self.fd(), drain.as_mut_ptr().cast(), drain.len()) } > 0 {}
+        self.wake_up.clear();
         self.replies.try_iter().collect()
     }
 
@@ -101,7 +95,7 @@ impl TunnelDns {
             self.forwarded.fetch_sub(1, Ordering::SeqCst);
             return;
         }
-        let (host, tx, wake) = (self.host.clone(), self.reply_tx.clone(), self.wake_tx.clone());
+        let (host, tx, waker) = (self.host.clone(), self.reply_tx.clone(), self.waker.clone());
         let (address, forwarded) = (self.address, self.forwarded.clone());
         let spawned = std::thread::Builder::new().name("ento-dns".into()).spawn(move || {
             let reply = host
@@ -111,8 +105,7 @@ impl TunnelDns {
                 .find_map(|server| ask(server, &query).ok());
             if let Some(reply) = reply {
                 let _ = tx.send(build_answer(address, client, &reply));
-                let one = 1u8;
-                unsafe { libc::write(wake.as_raw_fd(), (&one as *const u8).cast(), 1) };
+                waker.wake();
             }
             forwarded.fetch_sub(1, Ordering::SeqCst);
         });

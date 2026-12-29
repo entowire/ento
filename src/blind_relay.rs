@@ -301,8 +301,8 @@ impl BlindRelayClient {
         !self.tcp_connected || self.tls.wants_write()
     }
 
-    pub fn raw_fd(&self) -> i32 {
-        self.stream.as_raw_fd()
+    pub fn source(&self) -> crate::sys::Source {
+        crate::sys::source_of(&self.stream)
     }
 
     /// Send a `Packet` frame (`tunnel = 1` control or `2` data) to `peer_wg`.

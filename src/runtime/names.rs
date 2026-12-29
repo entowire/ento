@@ -1,8 +1,8 @@
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
-use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 
+use crate::sys;
 use crate::crypto::Hash;
 use crate::dns::{
     NameTable, configure_resolved, domain_for_net, handle_dns_query, is_local_dns_client,
@@ -63,8 +63,8 @@ impl DnsRuntime {
         }
     }
 
-    pub(super) fn fd(&self) -> Option<i32> {
-        self.udp.as_ref().map(|s| s.as_raw_fd())
+    pub(super) fn source(&self) -> Option<sys::Source> {
+        self.udp.as_ref().map(sys::source_of)
     }
 
     pub(super) fn poll(&mut self, state: &State, v4: Ipv4Addr) -> bool {

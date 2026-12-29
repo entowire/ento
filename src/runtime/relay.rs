@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv6Addr, TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use rustls::ServerConnection;
@@ -17,7 +16,8 @@ use crate::limits::{
 };
 use crate::tls::{build_server_config, export_relay_binding};
 
-use super::{STOP_REQUESTED, install_stop_handlers, now_unix, poll_events};
+use super::now_unix;
+use crate::sys::{self, Interest};
 
 /// Normalize a client IP for per-source rate limiting:
 /// - IPv4 (and IPv4-mapped IPv6 `::ffff:a.b.c.d`) are counted per IPv4 address.
@@ -205,7 +205,7 @@ impl RelayClient {
 
 /// Run a standalone stateless third-party blind TCP/TLS 1.3 relay (section 4.1).
 pub fn run_blind_relay(listen_addr: &str) -> Result<(), String> {
-    install_stop_handlers();
+    sys::catch_stop_signals();
     let max_conns = raise_nofile_and_compute_cap();
     let listener = TcpListener::bind(listen_addr).map_err(|e| format!("bind {listen_addr}: {e}"))?;
     set_tcp_maxseg_1200(listener.as_raw_fd());
@@ -220,7 +220,7 @@ pub fn run_blind_relay(listen_addr: &str) -> Result<(), String> {
     let mut last_gc = Instant::now();
     let mut accept_paused_until: Option<Instant> = None;
 
-    while !STOP_REQUESTED.load(Ordering::SeqCst) {
+    while !sys::stop_requested() {
         let now = now_unix();
         let now_inst = Instant::now();
         let mut did_work = false;
@@ -432,18 +432,16 @@ pub fn run_blind_relay(listen_addr: &str) -> Result<(), String> {
         }
 
         if !did_work {
-            let mut pfds = Vec::with_capacity(1 + clients.len());
+            let mut sources = Vec::with_capacity(1 + clients.len());
             if accept_paused_until.is_none_or(|until| Instant::now() >= until) {
-                pfds.push((listener.as_raw_fd(), libc::POLLIN));
+                sources.push((sys::source_of(&listener), Interest::Read));
             }
             for c in clients.values() {
-                let mut ev = libc::POLLIN;
-                if c.tls.wants_write() || c.queued_tx_bytes() > 0 {
-                    ev |= libc::POLLOUT;
-                }
-                pfds.push((c.stream.as_raw_fd(), ev));
+                let writes = c.tls.wants_write() || c.queued_tx_bytes() > 0;
+                let interest = if writes { Interest::ReadWrite } else { Interest::Read };
+                sources.push((sys::source_of(&c.stream), interest));
             }
-            poll_events(&pfds, 100);
+            sys::wait(&sources, 100);
         }
     }
     Ok(())

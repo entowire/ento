@@ -365,7 +365,7 @@ impl TunDevice {
         self.file.write(pkt)
     }
 
-    pub fn raw_fd(&self) -> i32 {
+    pub fn source(&self) -> crate::sys::Source {
         self.file.as_raw_fd()
     }
 }
@@ -1046,39 +1046,16 @@ pub fn gather_machine_ipv4_prefixes(exclude_iface: Option<&str>) -> Vec<(Prefix4
         }
     };
 
-    // 1. Interface IPv4 addresses (including DOWN interfaces) via getifaddrs
-    let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
-    if unsafe { libc::getifaddrs(&mut ifap) } == 0 {
-        let mut cur = ifap;
-        while !cur.is_null() {
-            let ifa = unsafe { &*cur };
-            cur = ifa.ifa_next;
-            let flags = ifa.ifa_flags as i32;
-            if (flags & libc::IFF_LOOPBACK) != 0 {
-                continue;
-            }
-            if ifa.ifa_name.is_null() || ifa.ifa_addr.is_null() || ifa.ifa_netmask.is_null() {
-                continue;
-            }
-            let name = unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) }
-                .to_string_lossy()
-                .into_owned();
-            if name == "lo" || exclude_iface == Some(name.as_str()) {
-                continue;
-            }
-            let fam = unsafe { (*ifa.ifa_addr).sa_family } as i32;
-            if fam == libc::AF_INET {
-                let sa = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
-                let nm = unsafe { &*(ifa.ifa_netmask as *const libc::sockaddr_in) };
-                let ip = Ipv4Addr::from(u32::from_be(sa.sin_addr.s_addr));
-                let mask = u32::from_be(nm.sin_addr.s_addr);
-                let len = mask.leading_ones() as u8;
-                if let Some(pref) = mask_v4_prefix(ip.octets(), len) {
-                    push_unique(pref, name);
-                }
-            }
+    // 1. Interface IPv4 addresses, also of interfaces that are down
+    for a in crate::sys::interface_addresses() {
+        if a.interface == "lo" || exclude_iface == Some(a.interface.as_str()) {
+            continue;
         }
-        unsafe { libc::freeifaddrs(ifap) };
+        if let (IpAddr::V4(ip), Some(len)) = (a.ip, a.prefix_len)
+            && let Some(prefix) = mask_v4_prefix(ip.octets(), len)
+        {
+            push_unique(prefix, a.interface);
+        }
     }
 
     // 2. Non-default IPv4 kernel routes via NETLINK_ROUTE

@@ -4,8 +4,9 @@
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::AsRawFd;
 
+use crate::sys::{Source, source_of};
 use crate::tun::bind_udp;
 
 /// Where a packet came from, and the own address that it came to.
@@ -62,8 +63,8 @@ impl NodeUdp {
         Ok(Self { sock, v6, port })
     }
 
-    pub(super) fn as_raw_fd(&self) -> RawFd {
-        self.sock.as_raw_fd()
+    pub(super) fn source(&self) -> Source {
+        source_of(&self.sock)
     }
 
     pub(super) fn recv(&self, buf: &mut [u8]) -> io::Result<(usize, UdpPath)> {
