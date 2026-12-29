@@ -79,6 +79,9 @@ ento -d ./other join --name laptop 'ento://203.0.113.10:7777/...'
 ento -d ./other up
 ```
 
+A network has a fixed IPv4 range, and the number of a removed device is not used again. The default /20 is
+enough for 4094 joins in the life of the network. If you expect more, choose a larger range with `init --ipv4`.
+
 ento gives its interface an IPv4 and an IPv6 address. If the system turns IPv6 off for new interfaces
 (`net.ipv6.conf.default.disable_ipv6`), ento turns it on for its own one only. If it is off for `all`, ento
 leaves it off and uses IPv4.
@@ -224,6 +227,10 @@ After recovery, point the other devices at a current node:
 ```sh
 ento node use HOST:PORT/WG_KEY_HEX
 ```
+
+Recover once, from the newest copy. If a network was recovered twice from the same point, devices that meet
+both stop. To go on, recover once more from the `chain.bin` you want to keep, and point the devices there.
+Devices that are only in the other one must join again.
 
 The recovery command can use an existing node or a new server:
 

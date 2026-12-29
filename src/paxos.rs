@@ -813,6 +813,11 @@ impl<S: PaxosStore> PaxosNode<S> {
         match compare_branches(&our_blocks, &peer_blocks) {
             BranchOutcome::Equal | BranchOutcome::LeftWins => Ok(SwitchResult::KeptOurs),
             BranchOutcome::RightWins => {
+                // The winner ends a fork. If saving it fails, the fork is found again.
+                if self.halted_fork {
+                    self.store.save_halted_fork(false).map_err(PaxosError::Storage)?;
+                    self.halted_fork = false;
+                }
                 self.store
                     .save_chain(peer_chain)
                     .map_err(PaxosError::Storage)?;

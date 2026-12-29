@@ -18,7 +18,7 @@ only() { down $1; local x; for x in $2; do $N $1 iptables -I OUTPUT -d 192.0.2.$
 e a init --address 192.0.2.1:7777 --ipv4 100.111.0.0/24 >/dev/null; up a; sleep 1
 for n in b c d e f g; do U=$(e a invite | grep -oE 'ento:[^ ]+'); e $n join --name $n "$U" >/dev/null; up $n; sleep 0.5; done; sleep 1
 e a node add b 192.0.2.2:7777 >$W/add; ok "the new node is reported to answer" grep "new node answers" $W/add; e a node add c 192.0.2.3:7777 >/dev/null; sleep 1
-only d "2 3" & only e "1 3" & only f "1 2" & wait $(jobs -p | tail -3); sleep 10
+only d "2 3" & only e "1 3" & only f "1 2" & wait $(jobs -p | tail -3); sleep 20
 [ -z "$V" ] || for n in d e f; do e $n status; done
 for x in "d 5" "d 6" "e 4" "e 6" "f 4" "f 5" "d 2" "d 3" "e 1" "f 1" "a 5" "b 6" "c 4"; do set -- $x; ok "$1 reaches #$2" p $1 $2; done
 # The last confirmation of the ledger was almost an hour ago: only answers of two nodes help.

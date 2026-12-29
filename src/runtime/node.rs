@@ -344,6 +344,11 @@ fn random_retry_ms(base: u64) -> u64 {
     base + (rand::random::<u64>() % 350)
 }
 
+/// Each new ballot ends the one before, so nodes far apart need more time from one try to the next.
+fn longer_retry_ms(last: u64) -> u64 {
+    random_retry_ms((last * 2).min(4000))
+}
+
 fn sync_node_ctrl_peers(
     state: &State,
     self_id: u32,
@@ -1261,7 +1266,7 @@ impl Daemon {
             } else {
                 let retry_due = (self.paxos.state.height > height_before_tick)
                     || (!self.paxos.has_active_proposal()
-                        && pend.last_attempt.elapsed() >= Duration::from_millis(150))
+                        && pend.last_attempt.elapsed() >= Duration::from_millis(pend.next_retry_ms / 4))
                     || pend.last_attempt.elapsed() >= Duration::from_millis(pend.next_retry_ms);
                 if retry_due {
                     let prev_h = self.paxos.state.height;
@@ -1292,7 +1297,11 @@ impl Daemon {
                                 );
                             } else {
                                 pend.last_attempt = Instant::now();
-                                pend.next_retry_ms = random_retry_ms(600);
+                                pend.next_retry_ms = if self.paxos.state.height > height_before_tick {
+                                    random_retry_ms(600)
+                                } else {
+                                    longer_retry_ms(pend.next_retry_ms)
+                                };
                                 self.pending_proposal = Some(pend);
                             }
                         }
