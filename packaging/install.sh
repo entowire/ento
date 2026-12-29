@@ -87,7 +87,8 @@ main() {
 
     case "$kind" in
         deb) $as_root dpkg -i "$tmp/$file" ;;
-        rpm) $as_root rpm -U "$tmp/$file" ;;
+        # The release's signature, checked above, covers the package. It has none of its own, which rpm 6.1 asks for.
+        rpm) $as_root rpm -U --nosignature "$tmp/$file" ;;
         binary)
             $as_root install -m 0755 "$tmp/$file" "$to.new"
             $as_root mv -f "$to.new" "$to"
