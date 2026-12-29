@@ -1,0 +1,13 @@
+Additional permission under GNU GPL version 3 section 7
+
+If you modify ento, or any covered work, by linking or combining it with the
+Wintun driver library (wintun.dll) of WireGuard LLC, or a modified version of
+that library, containing parts covered by the terms of its license, the
+licensors of ento grant you additional permission to convey the resulting work.
+
+Corresponding Source for a non-source form of such a combination does not need
+to include the source code of the Wintun driver library.
+
+You may remove this permission from your copy of ento, as section 7 allows.
+
+Copyright 2026 Marius David

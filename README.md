@@ -318,7 +318,8 @@ about all names, and ento passes the others on to the phone's own DNS servers, a
 
 ## 13. Windows
 Every release has `ento-VERSION-windows-amd64.msi` for 64-bit Windows 10 (version 1803) or later. Open it to
-install ento, and again for a newer version. It puts `ento` on the `PATH` and adds the service `ento`. Then,
+install ento, and again for a newer version. It has no Windows code signature, so Windows warns about an
+unknown publisher; [the release's own signature](#signed-releases) covers it. It puts `ento` on the `PATH` and adds the service `ento`. Then,
 in a terminal that runs as administrator:
 
 ```powershell
@@ -368,6 +369,6 @@ the system is in `src/sys/`, once for Linux and Android and once for Windows.
 ## 15. License
 Copyright 2026 Marius David.
 
-- **Implementation:** GNU General Public License, version 3 or later (`GPL-3.0-or-later`). See `LICENSE`; `NOTICES` has the licenses of the software it contains.
+- **Implementation:** GNU General Public License, version 3 or later (`GPL-3.0-or-later`). See `LICENSE`; `NOTICES` has the licenses of the software it contains. An additional permission allows combining it with the Wintun driver on Windows: see `packaging/windows/WINTUN-PERMISSION.txt`. The driver itself is under WireGuard LLC's own license, which the installer includes.
 - **Protocol (`protocol/protocol.md`):** Creative Commons Attribution 4.0 International (`CC BY 4.0`).
 - **Test vectors and formal model:** `CC0 1.0` (public domain).

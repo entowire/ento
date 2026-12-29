@@ -12,7 +12,7 @@ sum() { echo "$WINTUN_SHA256  $zip" | sha256sum -c --quiet; }
 [ -e "$zip" ] || curl -fsSLo "$zip" "https://www.wintun.net/builds/wintun-$WINTUN.zip"
 sum || { rm -f "$zip"; exit 1; }
 unzip -q "$zip" -d "$tmp/wintun"
-cp "$tmp/wintun/wintun/bin/amd64/wintun.dll" "$here/ento.wxs" "$root/LICENSE" "$root/NOTICES" "$tmp/msi/"
+cp "$tmp/wintun/wintun/bin/amd64/wintun.dll" "$here/ento.wxs" "$here/WINTUN-PERMISSION.txt" "$root/LICENSE" "$root/NOTICES" "$tmp/msi/"
 cp "$tmp/wintun/wintun/LICENSE.txt" "$tmp/msi/wintun-LICENSE.txt"
 . "$root/packaging/pkg.env"
 v=$(awk -F'"' '/^version[[:space:]]*=/ { print $2; exit }' "$root/Cargo.toml")

@@ -29,6 +29,7 @@
             <File Id="LICENSE" Name="LICENSE.txt" Source="LICENSE" KeyPath="yes" />
             <File Id="NOTICES" Name="NOTICES.txt" Source="NOTICES" />
             <File Id="wintunLicense" Name="wintun-LICENSE.txt" Source="wintun-LICENSE.txt" />
+            <File Id="wintunPermission" Name="WINTUN-PERMISSION.txt" Source="WINTUN-PERMISSION.txt" />
           </Component>
         </Directory>
       </Directory>
