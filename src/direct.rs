@@ -32,6 +32,8 @@ pub const OPENER_TTL: u32 = 3;
 /// A pair that exchanged nothing for this long keeps no direct path: it would cost both sides packets all day, and
 /// a phone its battery. The next packet goes through a relay and starts the search for a new path.
 pub const UNUSED_SECS: u64 = 120;
+/// What tunnels put in front of a packet, all together, is shorter.
+const TUNNEL_HEADERS_MAX: usize = 256;
 const DIRECT_KEEPALIVE_SECS: u64 = 3;
 const DIRECT_TIMEOUT_SECS: u64 = 12;
 const DIRECT_ACTIVE_TX_WINDOW_MS: u64 = 3000;
@@ -460,6 +462,15 @@ impl DirectManager {
         self.recent_active_loss_at = None;
         self.rebind_due = false;
         self.clear_reflex_session();
+    }
+
+    /// Whether a packet from the tunnel interface carries one of our own probes. Then a tunnel through ento, such as
+    /// one that joins two LANs, leads to the peer's address, and a direct path there would lead through itself.
+    /// Without this probe, nobody ever takes it.
+    pub fn is_probe_in_tunnel(&self, packet: &[u8]) -> bool {
+        packet.windows(9).take(TUNNEL_HEADERS_MAX).any(|w| {
+            matches!(w[0], PROBE_TAG | PONG_TAG) && w[1..].try_into().is_ok_and(|tag: [u8; 8]| self.tag_to_peer.contains_key(&tag))
+        })
     }
 
     pub fn any_direct(&self) -> bool {
@@ -1320,6 +1331,19 @@ mod tests {
         let p2 = mgr.build_punch(2, via, cands, 1_700_000_000).unwrap();
         assert!(p2.time > p1.time);
         assert!(mgr.peers_needing_punch().is_empty());
+    }
+
+    #[test]
+    fn test_own_probe_in_tunnel() {
+        let (mgr, tag, key) = test_direct_mgr_with_peer("198.51.100.10:4000".parse().unwrap(), 20);
+        let wrapped = |inner: Vec<u8>, headers| [vec![PROBE_TAG; headers], inner].concat();
+        let probe = |tag| encode_probe(tag, &[7; 12], true, &key, 0);
+        // GRETAP over IPv4, VXLAN over IPv6
+        for headers in [66, 98] {
+            assert!(mgr.is_probe_in_tunnel(&wrapped(probe(&tag), headers)[..1276]));
+            assert!(!mgr.is_probe_in_tunnel(&wrapped(probe(&[9; 8]), headers)), "of another pair");
+        }
+        assert!(!mgr.is_probe_in_tunnel(&[PROBE_TAG]));
     }
 
     #[test]

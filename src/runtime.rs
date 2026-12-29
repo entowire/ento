@@ -1882,6 +1882,9 @@ impl Daemon {
                     continue;
                 }
             }
+            if self.direct_mgr.is_probe_in_tunnel(&self.tun_buf[..n]) {
+                continue;
+            }
             let mut packet = self.tun_buf[..n].to_vec();
             if let Some(power) = self.power.as_mut() {
                 // Phones also send things that go to nobody here, such as multicast.

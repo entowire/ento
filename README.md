@@ -249,9 +249,31 @@ ip link set l2 master br0    # br0 is your existing LAN bridge
 ip link set l2 up
 ```
 
-On site B, swap `local` and `remote`.
+On site B, swap `local` and `remote`. Both sites then share one LAN, with full 1500-byte frames.
 
-Both sites then share one LAN. Run only one DHCP server on that LAN.
+- **Access:** the tunnel is GRE, which only `--ports all` allows. If your rules do not cover it yet, add both directions:
+  ```sh
+  ento allow --key admin.key --from device:SITE_A --to device:SITE_B --ports all
+  ento allow --key admin.key --from device:SITE_B --to device:SITE_A --ports all
+  ```
+- **DHCP:** run only one DHCP server on that LAN, or keep DHCP inside each site, on both sides:
+  ```sh
+  nft add table bridge l2
+  nft add chain bridge l2 dhcp '{ type filter hook forward priority 0; }'
+  nft add chain bridge l2 dhcp_out '{ type filter hook output priority 0; }'
+  nft add chain bridge l2 dhcp_in '{ type filter hook input priority 0; }'
+  nft add rule bridge l2 dhcp iifname l2 udp dport 67-68 drop
+  nft add rule bridge l2 dhcp oifname l2 udp dport 67-68 drop
+  nft add rule bridge l2 dhcp_out oifname l2 udp dport 67-68 drop
+  nft add rule bridge l2 dhcp_in iifname l2 udp dport 67-68 drop
+  ```
+- **One link only:** never join the same two LANs by a second tunnel or cable at the same time. That is a loop, which
+  floods both.
+- **After a restart:** these commands do not last. Add them to your system's network setup. The tunnel may exist before
+  ento runs, and works again by itself when ento restarts.
+
+Each device now also has an address in the LAN of the other. ento never uses such an address for its direct path if it
+leads through this tunnel, so the tunnel cannot end up inside itself.
 
 ## 9. Next to Tailscale
 Tailscale can drop other traffic from `100.64.0.0/10`.
