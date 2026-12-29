@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -16,6 +15,8 @@ use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
+
+use crate::sys;
 
 pub const DEFAULT_RP_ID: &str = "ento.internal";
 
@@ -171,21 +172,10 @@ impl CtapHidChannel {
     }
 
     fn read_packet(&mut self, timeout_ms: i32) -> Result<Option<[u8; 64]>, String> {
-        let mut pfd = libc::pollfd {
-            fd: self.file.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let pr = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
-        if pr == 0 {
+        if !sys::readable_within(sys::source_of(&self.file), timeout_ms)
+            .map_err(|e| format!("HID poll error: {e}"))?
+        {
             return Ok(None);
-        }
-        if pr < 0 {
-            let err = io::Error::last_os_error();
-            if err.kind() == io::ErrorKind::Interrupted {
-                return Ok(None);
-            }
-            return Err(format!("HID poll error: {err}"));
         }
         let mut buf = [0u8; 64];
         let n = self

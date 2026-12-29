@@ -51,13 +51,14 @@ use crate::host::Host;
 use crate::ledger::State;
 use crate::limits::{RELAY_PACKET_DROP_QUEUE_BYTES, SESSION_MAX_QUEUED_TX_BYTES};
 use crate::paxos::{FreshnessTracker, PaxosNode};
-use crate::sys::{self, Interest, LocalListener, LocalStream, Source, bind_udp};
+use crate::sys::{
+    self, Interest, LocalListener, LocalStream, Source, TunDevice, bind_udp,
+    cleanup_exit_policy_routing, iface_exists,
+};
 use crate::psk::PskManager;
 use crate::store::DiskStore;
 use crate::tls::{build_client_config, build_server_config, export_auth_binding, export_reflex};
-use crate::tun::{
-    TunDevice, TunRequest, cleanup_exit_policy_routing, iface_exists, warn_ipv4_overlap,
-};
+use crate::tun::{TunRequest, warn_ipv4_overlap};
 use crate::types::{
     Auth, Entry, EntryBody, HostPort, KeySignature, PeerPayload, Prefix, Via,
 };
@@ -2077,23 +2078,7 @@ fn open_kernel_tun(
     // Warn if this network's IPv4 range overlaps any existing interface address or route
     warn_ipv4_overlap(net_v4, Some(&chosen_iface));
 
-    let mut tun = TunDevice::open(&chosen_iface).map_err(|e| {
-        if e.raw_os_error() == Some(libc::EBUSY) {
-            format!(
-                "interface '{chosen_iface}' is already in use; pick another name with --iface NAME"
-            )
-        } else if e.raw_os_error() == Some(libc::EINVAL) && iface_exists(&chosen_iface) {
-            format!(
-                "interface '{chosen_iface}' already exists (not a TUN device); pick another name with --iface NAME"
-            )
-        } else if e.kind() == io::ErrorKind::PermissionDenied
-            || e.raw_os_error() == Some(libc::EPERM)
-        {
-            "permission denied opening /dev/net/tun (run as root or with CAP_NET_ADMIN)".into()
-        } else {
-            format!("open TUN {chosen_iface}: {e}")
-        }
-    })?;
+    let mut tun = TunDevice::open(&chosen_iface)?;
     tun.configure(v4, net_v4.len, v6, WG_DATA_MTU)
         .map_err(|e| format!("configure TUN {chosen_iface}: {e}"))?;
     if use_exit {

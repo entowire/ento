@@ -2,14 +2,14 @@
 
 use std::io;
 use std::net::SocketAddr;
-use std::os::fd::OwnedFd;
 
+use crate::sys::ProvidedTunnel;
 use crate::tun::TunRequest;
 
 pub trait Host: Send + Sync {
-    /// Creates a tunnel that matches the request and returns its packet file descriptor. Called
+    /// Creates a tunnel that matches the request and returns it. Called
     /// again, for a replacement, when the routes change.
-    fn create_tunnel(&self, request: &TunRequest) -> io::Result<OwnedFd>;
+    fn create_tunnel(&self, request: &TunRequest) -> io::Result<ProvidedTunnel>;
 
     /// Encrypts a secret with a key that only this device has.
     fn seal(&self, secret: &[u8]) -> Result<Vec<u8>, String>;

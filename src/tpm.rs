@@ -1,8 +1,6 @@
 use std::env;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::FileTypeExt;
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
@@ -106,7 +104,7 @@ pub fn parse_pcr_list(s: &str) -> Result<Vec<u8>, String> {
 
 enum TpmTransport {
     CharDev(File),
-    UnixSock(UnixStream),
+    UnixSock(crate::sys::LocalStream),
 }
 
 pub struct Tpm2 {
@@ -126,8 +124,8 @@ impl Tpm2 {
                 format!("stat TPM device {path}: {e}")
             }
         })?;
-        if meta.file_type().is_socket() {
-            let sock = UnixStream::connect(path)
+        if crate::sys::is_socket(&meta) {
+            let sock = crate::sys::LocalStream::connect(path)
                 .map_err(|e| format!("connect TPM socket {path}: {e}"))?;
             Ok(Self {
                 transport: TpmTransport::UnixSock(sock),

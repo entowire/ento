@@ -4,7 +4,7 @@ use std::fs::{File, OpenOptions, Permissions};
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,10 +15,15 @@ use super::{Interest, InterfaceAddress};
 mod node_udp;
 mod socket;
 mod terminal;
+mod tunnel;
 
 pub use node_udp::{NodeUdp, UdpPath};
 pub use socket::*;
 pub use terminal::read_hidden_line;
+pub use tunnel::{TunDevice, cleanup_exit_policy_routing, iface_exists, ipv4_routes};
+
+/// A tunnel that an app hands over, as the system gives it to the app.
+pub type ProvidedTunnel = OwnedFd;
 
 /// The connection between the running ento and its commands, on this machine only.
 pub use std::os::unix::net::{UnixListener as LocalListener, UnixStream as LocalStream};
@@ -219,4 +224,21 @@ pub fn readable_by_others(path: &Path) -> Option<String> {
 /// Gives a file that was replaced back to the owner that `before` tells.
 pub fn keep_owner(path: &Path, before: &std::fs::Metadata) -> io::Result<()> {
     std::os::unix::fs::chown(path, Some(before.uid()), Some(before.gid()))
+}
+
+/// Whether there is something to read within this time.
+pub fn readable_within(source: Source, timeout_ms: i32) -> io::Result<bool> {
+    let mut fd = libc::pollfd { fd: source, events: libc::POLLIN, revents: 0 };
+    match unsafe { libc::poll(&mut fd, 1, timeout_ms) } {
+        0 => Ok(false),
+        1.. => Ok(true),
+        _ => match io::Error::last_os_error() {
+            e if e.kind() == io::ErrorKind::Interrupted => Ok(false),
+            e => Err(e),
+        },
+    }
+}
+
+pub fn is_socket(file: &std::fs::Metadata) -> bool {
+    file.file_type().is_socket()
 }

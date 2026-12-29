@@ -11,7 +11,6 @@
 //! encoding; a signature covers SHA-384 of `LABEL`, a zero byte and the manifest.
 
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use aws_lc_rs::signature::{ECDSA_P521_SHA512_FIXED, ED25519, UnparsedPublicKey};
@@ -242,7 +241,7 @@ pub fn verify(release: &[u8], pins: &[Pair]) -> Result<(Manifest, usize), String
 }
 
 /// A connection to an SSH agent.
-struct Agent(UnixStream);
+struct Agent(crate::sys::LocalStream);
 
 impl Agent {
     fn call(&mut self, request: &[u8]) -> Result<Vec<u8>, String> {
@@ -296,7 +295,7 @@ impl Agent {
 pub fn make(manifest: &Manifest, sockets: &[String], say: &dyn Fn(&str)) -> Result<Vec<u8>, String> {
     let mut held: Vec<(Agent, Vec<Vec<u8>>)> = Vec::new();
     for path in sockets {
-        let s = UnixStream::connect(path).map_err(|e| format!("SSH agent {path}: {e}"))?;
+        let s = crate::sys::LocalStream::connect(path).map_err(|e| format!("SSH agent {path}: {e}"))?;
         s.set_read_timeout(Some(Duration::from_secs(120))).map_err(|e| e.to_string())?;
         let mut agent = Agent(s);
         let keys = agent.keys()?;
