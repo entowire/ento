@@ -354,7 +354,7 @@ pub fn iface_exists(name: &str) -> bool {
     true
 }
 
-fn interface(luid: NET_LUID_LH, family: ADDRESS_FAMILY) -> io::Result<MIB_IPINTERFACE_ROW> {
+pub(super) fn interface(luid: NET_LUID_LH, family: ADDRESS_FAMILY) -> io::Result<MIB_IPINTERFACE_ROW> {
     let mut row = unsafe { std::mem::zeroed() };
     unsafe { InitializeIpInterfaceEntry(&mut row) };
     row.InterfaceLuid = luid;

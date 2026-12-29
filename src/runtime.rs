@@ -14,7 +14,7 @@ pub use relay::{RelayConnLimits, run_blind_relay};
 
 use other_nodes::OtherNode;
 use client::{PendingNodeUse, start_node_use_session};
-use ctl::{parse_ctl_request, write_ctl_response};
+use ctl::{parse_ctl_request, small_mtu_text, write_ctl_response};
 use node::{
     NodeServerSession, PeerNodeConn, PendingProposal, QueuedSubmit, SubmitReplyTarget,
     consumed_grant_of, paxos_msg_to_frame, send_to_peer_node,
@@ -40,7 +40,7 @@ use crate::crypto::{Hash, SigningKey, ula_ipv6};
 use crate::direct::{
     OPENER_TTL,
     DirectManager, DirectUdpOutcome, behind_nat, gather_local_candidates, gather_local_prefixes,
-    is_probe_or_pong, is_valid_via,
+    is_probe_or_pong, is_valid_via, too_small_mtu,
 };
 use crate::fabric::{
     FabricFrame, FrameReader, build_auth, verify_node_auth_on_client,
@@ -795,6 +795,8 @@ struct Daemon {
     last_node_wg_timers: Instant,
     last_net_check: Instant,
     last_local_cands: Vec<crate::types::IpPort>,
+    /// See `too_small_mtu`.
+    small_mtu: Option<(String, u32)>,
     dns: Option<DnsRuntime>,
     tunnel_dns: Option<TunnelDns>,
     last_tun_packet: Instant,
@@ -1049,6 +1051,7 @@ impl Daemon {
             last_node_wg_timers: Instant::now(),
             last_net_check: Instant::now(),
             last_local_cands,
+            small_mtu: None,
             dns,
             tunnel_dns,
             last_tun_packet: Instant::now(),
@@ -1126,6 +1129,7 @@ impl Daemon {
             stale: self.freshness.is_stale(now, state.root.max_stale),
             confirmed: now - self.freshness.last_current,
             max_stale: state.root.max_stale.into(),
+            small_mtu: self.small_mtu.clone(),
             grants: state.grants.len(),
             blind_relays: (self.blind_conns.iter())
                 .filter(|(_, rc)| rc.is_confirmed())
@@ -1626,7 +1630,16 @@ impl Daemon {
             self.last_net_check = Instant::now();
             let cur_local_cands =
                 gather_local_candidates(self.data_udp_port, None, &self.tun.name);
-            if slept || cur_local_cands != self.last_local_cands {
+            let small_mtu = too_small_mtu(self.direct_mgr.reflex_node(), &self.tun.name);
+            let mtu_grew = small_mtu.is_none() && self.small_mtu.is_some();
+            if small_mtu != self.small_mtu {
+                match &small_mtu {
+                    Some(small) => println!("{}", small_mtu_text(small)),
+                    None => println!("the MTU is large enough for direct paths again"),
+                }
+                self.small_mtu = small_mtu;
+            }
+            if slept || mtu_grew || cur_local_cands != self.last_local_cands {
                 self.last_local_cands = cur_local_cands;
                 self.direct_mgr.on_network_change();
                 reconcile_os_routes(

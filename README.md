@@ -293,6 +293,9 @@ ENTO_UP_ARGS="--name-as home"
 
 The template reads `/etc/default/ento-%i`.
 
+Direct paths need a network with an MTU of at least 1340, which nearly all have. If the MTU of a device's network
+interface is set to less, its traffic uses the relays, and `ento status` and the log say so.
+
 On Linux, open connections through the network survive a restart and an update of ento. After a crash or a power cut, ento
 no longer knows them: where the rules only allow one direction, they continue when the side that opened them sends
 something.

@@ -87,6 +87,8 @@ pub struct Status {
     /// Seconds since more than half of the nodes confirmed the ledger, and how many are allowed.
     pub confirmed: i64,
     pub max_stale: i64,
+    /// The network interface and its MTU, if that is too small for direct paths.
+    pub small_mtu: Option<(String, u32)>,
     pub grants: usize,
     pub blind_relays: Vec<String>,
     pub devices: Vec<DeviceStatus>,
@@ -108,6 +110,13 @@ pub struct DeviceStatus {
     /// Where packets go to without a relay.
     pub direct: Option<SocketAddr>,
     pub routes: Vec<String>,
+}
+
+pub(super) fn small_mtu_text((interface, mtu): &(String, u32)) -> String {
+    format!(
+        "Warning: {interface} has an MTU of {mtu}, but direct paths need {}. Traffic uses the relays.",
+        crate::direct::DIRECT_MTU
+    )
 }
 
 impl std::fmt::Display for Status {
@@ -139,6 +148,9 @@ impl std::fmt::Display for Status {
             if !d.routes.is_empty() {
                 write!(f, " [routes {}]", d.routes.join(","))?;
             }
+        }
+        if let Some(small) = &self.small_mtu {
+            write!(f, "\n{}", small_mtu_text(small))?;
         }
         if self.stale {
             write!(

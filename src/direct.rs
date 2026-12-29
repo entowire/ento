@@ -127,6 +127,22 @@ pub fn gather_local_candidates(
     out
 }
 
+/// The MTU that direct paths need: `Probe` and `Pong` are as long as the longest packet, plus IPv4 and UDP headers.
+pub const DIRECT_MTU: u32 = PROBE_PADDED_LEN as u32 + 28;
+
+/// The interface through which we send, and its MTU, if that is too small for direct paths.
+/// `node` is where our node is; without one, the default route counts.
+pub fn too_small_mtu(node: Option<SocketAddr>, exclude_iface: &str) -> Option<(String, u32)> {
+    let to = node.filter(SocketAddr::is_ipv4).unwrap_or(SocketAddr::from(([192, 0, 2, 1], 9)));
+    // This sends nothing, it only makes the system choose the address to send from.
+    let socket = sys::bind_udp(SocketAddr::from(([0, 0, 0, 0], 0)), true).ok()?;
+    socket.connect(to).ok()?;
+    let own = socket.local_addr().ok()?.ip();
+    let used = sys::interface_addresses().into_iter().find(|a| a.ip == own && a.interface != exclude_iface)?;
+    let mtu = used.mtu.filter(|&m| m < DIRECT_MTU)?;
+    Some((used.interface, mtu))
+}
+
 /// Gather local non-loopback interface CIDR prefixes (excluding `exclude_iface`), used by exits
 /// as `exit_local_excludes` per section 5 ("what the exit reaches other than by its default route").
 pub fn gather_local_prefixes(exclude_iface: &str) -> Vec<Prefix> {
@@ -577,6 +593,10 @@ impl DirectManager {
 
     /// React immediately to a local IP/interface/route change: re-query reflex address,
     /// re-send `Punch` to every peer, and probe all candidates right away.
+    pub fn reflex_node(&self) -> Option<SocketAddr> {
+        self.reflex_node_udp
+    }
+
     pub fn on_network_change(&mut self) {
         self.reflex_pending.clear();
         self.reflex_last_ok = None;

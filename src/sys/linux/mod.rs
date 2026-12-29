@@ -178,11 +178,25 @@ pub fn interface_addresses() -> Vec<InterfaceAddress> {
             tunnel: is_tunnel(&interface),
             ip,
             prefix_len,
+            mtu: mtu_of(&interface),
             interface,
         });
     }
     unsafe { libc::freeifaddrs(list) };
     out
+}
+
+fn mtu_of(interface: &str) -> Option<u32> {
+    let mut req: libc::ifreq = unsafe { std::mem::zeroed() };
+    if interface.len() >= req.ifr_name.len() {
+        return None;
+    }
+    for (to, from) in req.ifr_name.iter_mut().zip(interface.bytes()) {
+        *to = from as _;
+    }
+    let socket = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
+    let failed = unsafe { libc::ioctl(socket.as_raw_fd(), libc::SIOCGIFMTU as _, &mut req) } < 0;
+    if failed { None } else { u32::try_from(unsafe { req.ifr_ifru.ifru_mtu }).ok() }
 }
 
 fn is_tunnel(interface: &str) -> bool {

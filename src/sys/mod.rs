@@ -22,6 +22,8 @@ pub struct InterfaceAddress {
     pub ip: IpAddr,
     /// Length of the network prefix, if the system tells.
     pub prefix_len: Option<u8>,
+    /// The largest packet that the interface sends, if the system tells.
+    pub mtu: Option<u32>,
 }
 
 /// What to wait for on a `Source`.

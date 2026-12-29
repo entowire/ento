@@ -17,7 +17,7 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
 };
 use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows_sys::Win32::Networking::WinSock::{
-    AF_UNSPEC, FD_ACCEPT, FD_CLOSE, FD_CONNECT, FD_READ, FD_WRITE, SOCKADDR_INET, SOCKET,
+    AF_INET, AF_UNSPEC, FD_ACCEPT, FD_CLOSE, FD_CONNECT, FD_READ, FD_WRITE, SOCKADDR_INET, SOCKET,
     WSAEventSelect,
 };
 use windows_sys::Win32::System::Console::{
@@ -300,6 +300,8 @@ pub fn interface_addresses() -> Vec<InterfaceAddress> {
             c = unsafe { c.add(1) };
         }
         let interface = String::from_utf16_lossy(&name);
+        // `adapter.Mtu` is what the link can do, not what is set for IP.
+        let mtu = tunnel::interface(adapter.Luid, AF_INET).ok().map(|row| row.NlMtu);
         let mut address = adapter.FirstUnicastAddress.cast_const();
         while let Some(a) = unsafe { address.as_ref() } {
             address = a.Next;
@@ -322,6 +324,7 @@ pub fn interface_addresses() -> Vec<InterfaceAddress> {
                 tunnel: matches!(adapter.IfType, IF_TYPE_PROP_VIRTUAL | IF_TYPE_TUNNEL),
                 ip,
                 prefix_len: Some(a.OnLinkPrefixLength),
+                mtu,
             });
         }
     }
