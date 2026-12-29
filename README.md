@@ -293,7 +293,7 @@ ENTO_UP_ARGS="--name-as home"
 
 The template reads `/etc/default/ento-%i`.
 
-Open connections through the network survive a restart and an update of ento. After a crash or a power cut, ento
+On Linux, open connections through the network survive a restart and an update of ento. After a crash or a power cut, ento
 no longer knows them: where the rules only allow one direction, they continue when the side that opened them sends
 something.
 
@@ -344,6 +344,7 @@ ento status
   New-NetFirewallRule -DisplayName 'ento node' -Direction Inbound -Protocol UDP -LocalPort 7777 -Action Allow
   ```
 - With an exit in use, the local network stays reachable.
+- When ento stops, also for an update, Windows closes the open connections through the network.
 - As an exit, or as the way into another network, use a Linux device.
 - Admin and recovery keys are files with a passphrase: security keys and the TPM cannot be used on Windows.
 
