@@ -1,6 +1,7 @@
 # Usage: sudo unshare -nm --propagation private --pid --fork --kill-child bash nats.sh BINARY MODE_B MODE_C [SECONDS] [BINARY_OF_C]
 # RESTARTS=N: afterwards c restarts N times and then b, soon after each other, so that the node is often the first to
 # send to the new port. Each time the direct path has to come back.
+# IDLE=SECONDS: then no traffic for so long, more than 120, and one packet: how soon is there a direct path again?
 # b and c are behind their own NAT, two routers apart (NEAR=1: next to each other). When is there a direct path?
 # What a NAT does with packets that nobody asked for:
 #   drop: nothing   open: refuses them itself, which occupies the port for a while: then the first packet decides
@@ -24,5 +25,8 @@ $N b $B -d $W/b status 2>/dev/null | grep -q "#3.*direct" && $N c $BC -d $W/c st
 t=$(direct) && r="ok    direct after $t" || r="FAIL  no direct path in $T s"
 for n in c b; do for i in $(seq ${RESTARTS:-0}); do kill $(cat $W/$n.pid); sleep 0.3; $N $n $(bin $n) -d $W/$n up >>$W/$n.log 2>&1 & echo $! >$W/$n.pid
 sleep 1.5; t=$(direct) && r="$r, $n again after $t" || r="$r, FAIL $n restarted: not in $T s"; done; done
+if [ -n "$IDLE" ]; then sleep $IDLE; $N b $B -d $W/b status | grep -q "#3.*idle" || r="$r, FAIL not idle"; f=$($N b ping -c1 -W9 100.111.0.3 | grep -oE 'time=.*'); s=$(date +%s%N)
+while ! $N b $B -d $W/b status | grep -q "#3.*direct"; do [ $(($(date +%s%N)-s)) -gt 12000000000 ] && { r="$r, FAIL not direct again"; break; }; $N b ping -c1 -W1 100.111.0.3 >/dev/null; sleep 0.1; done
+r="$r, after $IDLE s idle: first packet ${f:-FAIL lost}, direct after $((($(date +%s%N)-s)/1000000)) ms"; fi
 $N b ping -c3 -i.3 -W2 100.111.0.3 >/dev/null || r="$r, FAIL no ping"
 echo "$r: $MB - $MC${NEAR:+, near}"; [ -z "$V" ] || for n in b c; do echo "-- $n"; tail -5 $W/$n.log; done

@@ -69,6 +69,11 @@ impl Host for System {
     fn dns_servers(&self) -> Vec<SocketAddr> {
         self.dns.clone()
     }
+
+    /// As long as the file named by $ENTO_POWER exists.
+    fn external_power(&self) -> bool {
+        std::env::var_os("ENTO_POWER").is_some_and(|f| Path::new(&f).exists())
+    }
 }
 
 fn main() -> Result<(), String> {

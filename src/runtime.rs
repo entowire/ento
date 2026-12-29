@@ -4,6 +4,7 @@ mod join;
 mod names;
 mod node;
 mod other_nodes;
+mod power;
 mod relay;
 mod tunnel_dns;
 
@@ -14,6 +15,7 @@ pub use relay::{RelayConnLimits, run_blind_relay};
 
 use other_nodes::OtherNode;
 use client::{PendingNodeUse, start_node_use_session};
+use power::{MAX_HELD, PowerSaving};
 use ctl::{parse_ctl_request, small_mtu_text, write_ctl_response};
 use node::{
     NodeServerSession, PeerNodeConn, PendingProposal, QueuedSubmit, SubmitReplyTarget,
@@ -799,7 +801,7 @@ struct Daemon {
     small_mtu: Option<(String, u32)>,
     dns: Option<DnsRuntime>,
     tunnel_dns: Option<TunnelDns>,
-    last_tun_packet: Instant,
+    power: Option<PowerSaving>,
     suspended: Duration,
     tun_buf: [u8; 2048],
     udp_buf: [u8; 2048],
@@ -862,6 +864,10 @@ impl Daemon {
 
         let store = DiskStore::open(dir).map_err(|e| format!("open store: {e}"))?;
         store.cleanup_stale_tmp_files();
+        let power = match &tun_source {
+            TunSource::Kernel(_) => None,
+            TunSource::Provided { host, .. } => Some(PowerSaving::new(host.clone())?),
+        };
         let protection = match &tun_source {
             TunSource::Kernel(_) => KeyProtection::None { tpm_device },
             TunSource::Provided { host, .. } => KeyProtection::App(host.clone()),
@@ -1054,7 +1060,7 @@ impl Daemon {
             small_mtu: None,
             dns,
             tunnel_dns,
-            last_tun_packet: Instant::now(),
+            power,
             suspended: sys::time_suspended(),
             tun_buf: [0u8; 2048],
             udp_buf: [0u8; 2048],
@@ -1077,6 +1083,10 @@ impl Daemon {
 
             self.sync_node_role(is_node)?;
             self.handle_ctl_socket(is_node, now, &mut did_work);
+            if self.sleeps(is_node) {
+                self.wait_asleep();
+                continue;
+            }
             self.pump_pending_node_use(&mut did_work);
             let my_blind = self.pump_blind_relays(is_node, now, &mut did_work);
 
@@ -1092,6 +1102,11 @@ impl Daemon {
             self.pump_direct_udp(now, &mut did_work);
             self.pump_direct_and_psk(is_node, now, &my_blind);
             self.pump_tun_outbound(is_node, now, &my_blind, &mut did_work);
+            for peer in self.data_wg.take_used() {
+                if let Some(&pid) = self.peer_id_by_wg.get(&peer) {
+                    self.direct_mgr.note_use(pid);
+                }
+            }
             self.pump_data_wg_timers(is_node, now, &my_blind);
 
             if !did_work {
@@ -1118,6 +1133,7 @@ impl Daemon {
             },
             allowed: number == self.device_id || self.peer_wg_by_id.contains_key(&number),
             direct: self.direct_mgr.direct_endpoint(number),
+            idle: self.peer_wg_by_id.contains_key(&number) && !self.direct_mgr.in_use(number),
             routes: dev.routes.iter().map(|r| format_prefix(r).0).collect(),
         });
         Status {
@@ -1126,6 +1142,7 @@ impl Daemon {
             device: self.device_id,
             connected: is_node
                 || self.client_sess.as_ref().is_some_and(|(_, s, _)| s.is_ready()),
+            asleep: self.power.as_ref().is_some_and(|p| p.asleep),
             stale: self.freshness.is_stale(now, state.root.max_stale),
             confirmed: now - self.freshness.last_current,
             max_stale: state.root.max_stale.into(),
@@ -1392,7 +1409,7 @@ impl Daemon {
                 desired_relays.insert(hp.clone());
             }
             for (&pid, via) in &self.peer_via {
-                if self.direct_mgr.direct_endpoint(pid).is_none() {
+                if self.direct_mgr.direct_endpoint(pid).is_none() && self.direct_mgr.in_use(pid) {
                     if let Some(ref b) = via.blind {
                         if self.paxos.state.root.relays.contains(b) {
                             desired_relays.insert(b.clone());
@@ -1847,9 +1864,16 @@ impl Daemon {
                 let _ = self.tun.write_packet(&reply);
             }
         }
+        // After a sleep, packets wait until they can go out: a lost first packet costs seconds.
+        let hold = self.power.as_mut().is_some_and(|p| p.holds(!stale && self.client_sess.as_ref().is_some_and(|(_, s, _)| s.is_ready())));
+        if !hold && let Some(held) = self.power.as_mut().map(|p| std::mem::take(&mut p.held)) {
+            for mut packet in held {
+                *did_work = true;
+                self.send_to_network(&mut packet, is_node, now, my_blind);
+            }
+        }
         while let Ok(Some(n)) = self.tun.read_packet(&mut self.tun_buf) {
             *did_work = true;
-            self.last_tun_packet = Instant::now();
             if let Some(dns) = self.tunnel_dns.as_mut() {
                 if dns.is_for_us(&self.tun_buf[..n]) {
                     if let Some(reply) = dns.handle(&self.tun_buf[..n], &self.paxos.state) {
@@ -1858,45 +1882,49 @@ impl Daemon {
                     continue;
                 }
             }
-            if stale {
-                continue;
-            }
-            clamp_tcp_mss(&mut self.tun_buf[..n]);
-            if let Some(dst_ip) = packet_dst_ip(&self.tun_buf[..n]) {
-                if let Some(dst_peer) = find_dst_peer(
-                    dst_ip,
-                    &self.paxos.state,
-                    &self.peer_wg_by_id,
-                    self.active_exit,
-                ) {
-                    self.filter.record_outbound(dst_peer, &self.tun_buf[..n], now);
-                    if let Some(&wg_pub) = self.peer_wg_by_id.get(&dst_peer) {
-                        if let Some(wg_pkt) =
-                            self.data_wg.encapsulate(&wg_pub, &self.tun_buf[..n])
-                        {
-                            if let Some(ep) = self.direct_mgr.direct_endpoint(dst_peer) {
-                                self.direct_mgr.record_direct_wg_tx(dst_peer);
-                                let _ = self.data_udp.send_to(&wg_pkt, ep);
-                            } else {
-                                let sent_blind = choose_blind_relay(
-                                    self.device_id,
-                                    dst_peer,
-                                    my_blind.as_ref(),
-                                    self.peer_via.get(&dst_peer).and_then(|v| v.blind.as_ref()),
-                                )
-                                .and_then(|hp| self.blind_conns.get_mut(&hp))
-                                .filter(|rc| rc.is_confirmed())
-                                .is_some_and(|rc| {
-                                    rc.send_packet(2, wg_pub, wg_pkt.clone()).is_ok()
-                                });
-                                if !sent_blind {
-                                    self.relay_wg(dst_peer, wg_pkt, is_node);
-                                }
-                            }
-                        }
-                    }
+            let mut packet = self.tun_buf[..n].to_vec();
+            if let Some(power) = self.power.as_mut() {
+                // Phones also send things that go to nobody here, such as multicast.
+                if !packet_dst_ip(&packet).is_some_and(|to| {
+                    find_dst_peer(to, &self.paxos.state, &self.peer_wg_by_id, self.active_exit).is_some()
+                }) {
+                    continue;
+                }
+                power.used();
+                if hold {
+                    power.held.push_back(packet);
+                    power.held.truncate(MAX_HELD);
+                    continue;
                 }
             }
+            if !stale {
+                self.send_to_network(&mut packet, is_node, now, my_blind);
+            }
+        }
+    }
+
+    fn send_to_network(&mut self, packet: &mut [u8], is_node: bool, now: i64, my_blind: &Option<HostPort>) {
+        clamp_tcp_mss(packet);
+        let Some(dst_peer) = packet_dst_ip(packet)
+            .and_then(|to| find_dst_peer(to, &self.paxos.state, &self.peer_wg_by_id, self.active_exit))
+        else {
+            return;
+        };
+        self.filter.record_outbound(dst_peer, packet, now);
+        let Some(&wg_pub) = self.peer_wg_by_id.get(&dst_peer) else { return };
+        let Some(wg_pkt) = self.data_wg.encapsulate(&wg_pub, packet) else { return };
+        if let Some(ep) = self.direct_mgr.direct_endpoint(dst_peer) {
+            self.direct_mgr.record_direct_wg_tx(dst_peer);
+            let _ = self.data_udp.send_to(&wg_pkt, ep);
+            return;
+        }
+        let theirs = self.peer_via.get(&dst_peer).and_then(|v| v.blind.as_ref());
+        let sent_blind = choose_blind_relay(self.device_id, dst_peer, my_blind.as_ref(), theirs)
+            .and_then(|hp| self.blind_conns.get_mut(&hp))
+            .filter(|rc| rc.is_confirmed())
+            .is_some_and(|rc| rc.send_packet(2, wg_pub, wg_pkt.clone()).is_ok());
+        if !sent_blind {
+            self.relay_wg(dst_peer, wg_pkt, is_node);
         }
     }
 
@@ -1940,16 +1968,14 @@ impl Daemon {
         }
     }
 
-    /// How long the idle loop may sleep: until the next control-connection TCP timer, at most 250 ms
-    /// (the WireGuard timer cadence) and at least 1 ms.
     /// How long a node may hold our `Sync` when it has nothing new. On a phone that sends nothing,
     /// fewer packets matter more than noticing a dead node at once.
     fn sync_wait_secs(&self) -> u16 {
-        let quiet = self.last_tun_packet.elapsed() >= Duration::from_secs(30);
-        if self.tun.is_provided() && quiet { 10 } else { 2 }
+        if self.power.as_ref().is_some_and(|p| p.unused() >= Duration::from_secs(30)) { 10 } else { 2 }
     }
 
-    /// Longest wait for an event: a phone's processor should wake up rarely.
+    /// How long the idle loop may wait: until the next control-connection TCP timer, at most 250 ms
+    /// (the WireGuard timer cadence) and at least 1 ms. A phone's processor should wake up rarely.
     fn idle_wait_ms(&mut self) -> i32 {
         let node_now_ms = self.start.elapsed().as_millis() as i64;
         let node = self
@@ -1973,6 +1999,9 @@ impl Daemon {
         sources.push((self.tun.source(), Interest::Read));
         sources.push((sys::source_of(&self.data_udp), Interest::Read));
         sources.push((sys::source_of(&self.ctl_listener), Interest::Read));
+        if let Some(ref p) = self.power {
+            sources.push((p.wake_up.source(), Interest::Read));
+        }
         if let Some(source) = self.resolver.source() {
             sources.push((source, Interest::Read));
         }
@@ -2165,11 +2194,13 @@ pub fn run_provided(
 /// Make the running `run_up` or `run_provided` return; it notices within a second.
 pub fn request_stop() {
     sys::set_stop(true);
+    power::wake();
 }
 
-/// Tell the running `run_provided` that the system moved to another network or address.
+/// Tell the running `run_provided` that the system moved to another network or address, or got external power.
 pub fn network_changed() {
     NETWORK_CHANGED.store(true, Ordering::SeqCst);
+    power::wake();
 }
 
 fn find_dst_peer(

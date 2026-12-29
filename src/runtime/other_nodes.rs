@@ -46,7 +46,7 @@ impl Daemon {
     /// Nodes that devices we may have to relay to are connected to.
     fn nodes_to_relay_through(&self, my_blind: &Option<HostPort>) -> BTreeSet<u32> {
         (self.peer_wg_by_id.keys())
-            .filter(|&&pid| self.direct_mgr.direct_endpoint(pid).is_none())
+            .filter(|&&pid| self.direct_mgr.direct_endpoint(pid).is_none() && self.direct_mgr.in_use(pid))
             .filter(|&&pid| {
                 let theirs = self.peer_via.get(&pid).and_then(|v| v.blind.as_ref());
                 choose_blind_relay(self.device_id, pid, my_blind.as_ref(), theirs).is_none()

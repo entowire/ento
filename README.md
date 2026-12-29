@@ -293,6 +293,9 @@ ENTO_UP_ARGS="--name-as home"
 
 The template reads `/etc/default/ento-%i`.
 
+Two devices keep a direct path as long as they use it. After two minutes without traffic, `ento status` shows
+`idle`; the next packets go through a relay until there is a direct path again, normally within a second.
+
 Direct paths need a network with an MTU of at least 1340, which nearly all have. If the MTU of a device's network
 interface is set to less, its traffic uses the relays, and `ento status` and the log say so.
 
@@ -319,6 +322,9 @@ about all names, and ento passes the others on to the phone's own DNS servers, a
 - The phone's device keys are encrypted with a key that stays in the phone's key storage, so they work
   only there. They are not in backups.
 - The app is a device only: administration, nodes and exits stay on the other systems.
+- To save the battery, ento falls silent when the phone's apps have not used the network for two minutes. The first
+  packet of an app connects it again. Until then, other devices cannot reach the phone. On a charger, it stays
+  connected. An app that keeps a connection through the network open keeps ento awake, and so does an exit.
 - To start ento with the phone, turn on "Always-on VPN" for it in Android's VPN settings.
 - Android runs one VPN at a time, so ento and another VPN app exclude each other.
 - With an exit in use, the phone's local network (such as a printer) is not reachable.

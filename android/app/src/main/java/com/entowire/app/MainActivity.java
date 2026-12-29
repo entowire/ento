@@ -235,6 +235,11 @@ public class MainActivity extends Activity {
         public String dnsServers() {
             return "";
         }
+
+        @Override
+        public boolean externalPower() {
+            return false;
+        }
     }
 
     private void leave() {
@@ -357,11 +362,11 @@ public class MainActivity extends Activity {
             text = R.string.starting;
         } else if (state == EntoVpnService.State.ON) {
             boolean connected = s != null && s.getBoolean("connected");
-            if (connected || connectingSince == 0) {
+            if (connected || connectingSince == 0 || s != null && s.getBoolean("asleep")) {
                 connectingSince = SystemClock.elapsedRealtime();
             }
             boolean longAgo = SystemClock.elapsedRealtime() - connectingSince > 15_000;
-            text = !connected ? longAgo ? R.string.unreachable : R.string.connecting
+            text = s != null && s.getBoolean("asleep") ? R.string.asleep : !connected ? longAgo ? R.string.unreachable : R.string.connecting
                     : s.getBoolean("stale") ? R.string.stale : R.string.connected;
         } else {
             connectingSince = 0;
@@ -393,7 +398,7 @@ public class MainActivity extends Activity {
             boolean allowed = d.getBoolean("allowed");
             String name = d.getString("name");
             String how = getString(self ? R.string.this_device : !allowed ? R.string.not_allowed
-                    : d.isNull("direct") ? R.string.relayed : R.string.direct);
+                    : !d.isNull("direct") ? R.string.direct : d.getBoolean("idle") ? R.string.idle : R.string.relayed);
             addDevice(name, d.getString("ipv4"), how, self || allowed);
             JSONArray routes = d.getJSONArray("routes");
             for (int r = 0; r < routes.length(); r++) {

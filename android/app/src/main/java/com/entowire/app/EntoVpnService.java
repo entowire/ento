@@ -1,10 +1,14 @@
 package com.entowire.app;
 
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.VpnService;
+import android.os.BatteryManager;
 import android.os.ParcelFileDescriptor;
 
 import org.json.JSONArray;
@@ -45,9 +49,17 @@ public class EntoVpnService extends VpnService implements Host {
         }
     };
 
+    private final BroadcastReceiver power = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            Native.networkChanged();
+        }
+    };
+
     @Override
     public void onCreate() {
         super.onCreate();
+        registerReceiver(power, new IntentFilter(Intent.ACTION_POWER_CONNECTED));
         getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(changes);
     }
 
@@ -83,6 +95,7 @@ public class EntoVpnService extends VpnService implements Host {
 
     @Override
     public void onDestroy() {
+        unregisterReceiver(power);
         getSystemService(ConnectivityManager.class).unregisterNetworkCallback(changes);
         worker.execute(this::stopEnto);
         worker.shutdown();
@@ -177,6 +190,12 @@ public class EntoVpnService extends VpnService implements Host {
     @Override
     public byte[] unseal(byte[] sealed) throws Exception {
         return Keystore.unseal(sealed);
+    }
+
+    @Override
+    public boolean externalPower() {
+        Intent battery = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        return battery != null && battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
     }
 
     /** For this app, which is not in the VPN, the active network is the one below it. */

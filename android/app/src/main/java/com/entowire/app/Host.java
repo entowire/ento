@@ -11,4 +11,7 @@ interface Host {
 
     /** The DNS servers of the network in use, as "address:port", separated by spaces. */
     String dnsServers();
+
+    /** Whether the phone is on external power: ento then stays connected while nothing uses it. */
+    boolean externalPower();
 }

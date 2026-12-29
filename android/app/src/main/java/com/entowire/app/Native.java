@@ -17,7 +17,7 @@ final class Native {
 
     static native void stop();
 
-    /** The phone moved to another network, or got another address. */
+    /** The phone moved to another network, got another address, or was put on external power. */
     static native void networkChanged();
 
     /** The status as JSON, or null when ento does not run. */

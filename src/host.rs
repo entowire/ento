@@ -19,4 +19,8 @@ pub trait Host: Send + Sync {
 
     /// The DNS servers of the network that the device uses now, best first.
     fn dns_servers(&self) -> Vec<SocketAddr>;
+
+    /// Whether the device runs on external power. ento then stays connected while nothing uses it.
+    /// Call `network_changed` when this becomes true.
+    fn external_power(&self) -> bool;
 }

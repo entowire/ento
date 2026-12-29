@@ -103,6 +103,11 @@ impl Host for AppHost {
         });
         list.unwrap_or_default().split_whitespace().filter_map(|s| s.parse().ok()).collect()
     }
+
+    fn external_power(&self) -> bool {
+        self.call(|env, host| env.call_method(host, jni_str!("externalPower"), jni_sig!("()Z"), &[])?.z())
+            .unwrap_or(false)
+    }
 }
 
 const LOG_LINES: usize = 500;

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
@@ -82,6 +82,8 @@ pub struct WgEngine {
     peer_indexes: BTreeMap<[u8; 32], VecDeque<u32>>,
     /// Handshakes started with each peer since the last sign of a session that works in both directions.
     unanswered: BTreeMap<[u8; 32], u32>,
+    /// Peers that we exchanged packets with since the last `take_used`.
+    used: BTreeSet<[u8; 32]>,
     mtu: u16,
 }
 
@@ -99,6 +101,7 @@ impl WgEngine {
             idx_to_peer: HashMap::new(),
             peer_indexes: BTreeMap::new(),
             unanswered: BTreeMap::new(),
+            used: BTreeSet::new(),
             mtu,
         }
     }
@@ -184,9 +187,15 @@ impl WgEngine {
         let tunn = self.peers.get_mut(peer_pub)?;
         let pkt = Packet::from_bytes(ip_packet.into());
         let mtu = self.mtu;
+        self.used.insert(*peer_pub);
         let wg = tunn.handle_outgoing_packet(pkt, || mtu)?;
         self.record_outbound_idx(peer_pub, &wg);
         Some(Packet::from(wg).to_vec())
+    }
+
+    /// The peers with which we exchanged packets of the network since the last call.
+    pub fn take_used(&mut self) -> BTreeSet<[u8; 32]> {
+        std::mem::take(&mut self.used)
     }
 
     /// Process an incoming WireGuard datagram without a direct UDP source address (e.g. relayed).
@@ -272,6 +281,7 @@ impl WgEngine {
                             ip_packet.truncate(exact_len);
                         }
                     }
+                    self.used.insert(peer_pub);
                     events.push(WgEvent::Decrypted {
                         peer_pub,
                         ip_packet,

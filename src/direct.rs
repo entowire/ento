@@ -29,6 +29,9 @@ const ROUND_TURN_SECS: u64 = 10;
 const ROUND_MAX_BACKOFF: u32 = 3;
 /// Enough for the NAT of a container or virtual machine and that of the router.
 pub const OPENER_TTL: u32 = 3;
+/// A pair that exchanged nothing for this long keeps no direct path: it would cost both sides packets all day, and
+/// a phone its battery. The next packet goes through a relay and starts the search for a new path.
+pub const UNUSED_SECS: u64 = 120;
 const DIRECT_KEEPALIVE_SECS: u64 = 3;
 const DIRECT_TIMEOUT_SECS: u64 = 12;
 const DIRECT_ACTIVE_TX_WINDOW_MS: u64 = 3000;
@@ -185,6 +188,8 @@ pub struct PeerDirectState {
     pub direct_endpoint: Option<SocketAddr>,
     /// Our address as the peer sees it on the direct path.
     seen_as: Option<IpPort>,
+    /// When we last exchanged data with this peer, or met it.
+    last_use: Option<Instant>,
     pub last_direct_rx: Option<Instant>,
     pub last_direct_tx: Option<Instant>,
     pub rtt_ms: u64,
@@ -220,6 +225,7 @@ impl PeerDirectState {
             pending_nonces: VecDeque::new(),
             direct_endpoint: None,
             seen_as: None,
+            last_use: Some(Instant::now()),
             last_direct_rx: None,
             last_direct_tx: None,
             rtt_ms: 0,
@@ -236,6 +242,24 @@ impl PeerDirectState {
             punch_attempts: 0,
             last_punch_sent_at: None,
         }
+    }
+
+    fn in_use(&self) -> bool {
+        self.last_use.is_some_and(|t| t.elapsed() < Duration::from_secs(UNUSED_SECS))
+    }
+
+    /// Without a word to the peer: it does the same, or notices.
+    fn drop_path(&mut self) {
+        self.direct_endpoint = None;
+        self.last_direct_rx = None;
+        self.last_direct_tx = None;
+        self.missed_active_probes = 0;
+        self.was_lost = false;
+        self.reprobe_all_now = false;
+        self.candidate_streak.clear();
+        self.last_probe_sent = None;
+        self.probe_started_at = None;
+        self.opener_due = false;
     }
 
     fn start_round(&mut self, now_inst: Instant, ourselves: bool) {
@@ -407,6 +431,37 @@ impl DirectManager {
         self.peers.get(&peer_id).and_then(|p| p.direct_endpoint)
     }
 
+    /// Whether a direct path to this peer is worth its packets.
+    pub fn in_use(&self, peer_id: u32) -> bool {
+        self.peers.get(&peer_id).is_some_and(|p| p.in_use())
+    }
+
+    /// We exchanged data with this peer. After a pause, that starts the search for a direct path on both sides.
+    pub fn note_use(&mut self, peer_id: u32) {
+        let Some(p) = self.peers.get_mut(&peer_id) else { return };
+        let paused = !p.in_use();
+        p.last_use = Some(Instant::now());
+        if paused && p.direct_endpoint.is_none() {
+            p.rounds = 0;
+            p.punch_sent = false; // tells the other side
+            p.punch_attempts = 0;
+            if p.punch_key.is_some() {
+                p.start_round(Instant::now(), true);
+            }
+        }
+    }
+
+    /// From now on nothing is in use, until `note_use`.
+    pub fn sleep(&mut self) {
+        for p in self.peers.values_mut() {
+            p.drop_path();
+            p.last_use = None;
+        }
+        self.recent_active_loss_at = None;
+        self.rebind_due = false;
+        self.clear_reflex_session();
+    }
+
     pub fn any_direct(&self) -> bool {
         self.peers.values().any(|p| p.direct_endpoint.is_some())
     }
@@ -451,7 +506,7 @@ impl DirectManager {
 
     /// Whether any peer still needs its initial Punch sent.
     pub fn has_unsent_punch(&self) -> bool {
-        self.peers.values().any(|p| !p.punch_sent)
+        self.peers.values().any(|p| !p.punch_sent && p.in_use())
     }
 
     /// Whether the main loop should use a short poll timeout for active fast probing or Punch dispatch.
@@ -461,6 +516,9 @@ impl DirectManager {
             return true;
         }
         self.peers.values().any(|p| {
+            if !p.in_use() {
+                return false;
+            }
             if !p.punch_sent {
                 return true;
             }
@@ -625,7 +683,7 @@ impl DirectManager {
     /// Return peer IDs that need a `Punch` sent now.
     pub fn peers_needing_punch(&self) -> Vec<u32> {
         let mut out = Vec::new();
-        for (&pid, p) in &self.peers {
+        for (&pid, p) in self.peers.iter().filter(|(_, p)| p.in_use()) {
             if !p.punch_sent {
                 out.push(pid);
             } else if p.direct_endpoint.is_none()
@@ -942,6 +1000,18 @@ impl DirectManager {
         for (&peer_id, p) in &mut self.peers {
             p.pending_nonces
                 .retain(|(_, _, t)| now_inst.duration_since(*t) < Duration::from_secs(NONCE_EXPIRY_SECS));
+
+            if !p.in_use() {
+                // The peer may still use the path, and then keeps it.
+                let silent = p.last_direct_rx.is_none_or(|t| now_inst.duration_since(t) >= Duration::from_secs(DIRECT_TIMEOUT_SECS));
+                if p.direct_endpoint.is_some() && silent {
+                    p.drop_path();
+                }
+                // Nor do we start rounds, but we take part in those of the peer.
+                if p.direct_endpoint.is_some() || !p.in_round(now_inst) {
+                    continue;
+                }
+            }
 
             // 1. Currently on a direct path:
             //    - Active traffic silent for >= max(300 ms, 3*RTT) -> fast-probe every max(150 ms, RTT);

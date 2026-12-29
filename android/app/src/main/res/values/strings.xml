@@ -36,12 +36,14 @@
     <string name="stopping">Stopping…</string>
     <string name="connecting">Connecting…</string>
     <string name="unreachable">No node answers. The phone may be offline, or was removed from the network.</string>
+    <string name="asleep">Ready. Connects when an app uses the network, to save the battery.</string>
     <string name="connected">Connected</string>
     <string name="stale">No contact with the network for too long. Traffic waits until it is back.</string>
     <string name="not_joined">Not in a network</string>
     <string name="vpn_refused">ento needs Android\'s permission for a VPN. Turn it on to be asked again.</string>
     <string name="this_device">this phone</string>
     <string name="direct">direct</string>
+    <string name="idle">not in use</string>
     <string name="relayed">through a relay</string>
     <string name="not_allowed">no access</string>
 </resources>

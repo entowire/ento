@@ -82,6 +82,9 @@ pub struct Status {
     pub device: u32,
     /// A node answers us, or this is a node.
     pub connected: bool,
+    /// Nothing used the network for a while, so ento is silent until something does. Only in an app.
+    #[serde(default)]
+    pub asleep: bool,
     /// The ledger was too old for too long: no traffic until a majority of nodes answers.
     pub stale: bool,
     /// Seconds since more than half of the nodes confirmed the ledger, and how many are allowed.
@@ -109,6 +112,9 @@ pub struct DeviceStatus {
     pub allowed: bool,
     /// Where packets go to without a relay.
     pub direct: Option<SocketAddr>,
+    /// No traffic with it for a while, so no direct path is kept.
+    #[serde(default)]
+    pub idle: bool,
     pub routes: Vec<String>,
 }
 
@@ -141,6 +147,8 @@ impl std::fmt::Display for Status {
             }
             if let Some(endpoint) = d.direct {
                 write!(f, " [direct {endpoint}]")?;
+            } else if d.idle {
+                write!(f, " [idle]")?;
             }
             if !d.tags.is_empty() {
                 write!(f, " [tags {}]", d.tags.join(","))?;
@@ -148,6 +156,9 @@ impl std::fmt::Display for Status {
             if !d.routes.is_empty() {
                 write!(f, " [routes {}]", d.routes.join(","))?;
             }
+        }
+        if self.asleep {
+            write!(f, "\nNothing uses the network: silent until something does.")?;
         }
         if let Some(small) = &self.small_mtu {
             write!(f, "\n{}", small_mtu_text(small))?;
