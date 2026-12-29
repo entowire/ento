@@ -89,8 +89,8 @@ print(f"""<!DOCTYPE html>
        padding-top: 1.5rem; border-top: 1px solid var(--line); }}
   h3 {{ font-size: 1.2rem; font-weight: 620; margin: 2.25rem 0 0.75rem; }}
   h4 {{ font-size: 1rem; font-weight: 620; margin: 1.75rem 0 0.5rem; }}
-  h2 a.anchor, h3 a.anchor, h4 a.anchor {{ color: var(--line); text-decoration: none; margin-left: 0.4rem; visibility: hidden; }}
-  h2:hover a.anchor, h3:hover a.anchor, h4:hover a.anchor {{ visibility: visible; }}
+  h2 a.anchor, h3 a.anchor, h4 a.anchor {{ color: var(--muted); text-decoration: none; margin-left: 0.4rem; opacity: 0; }}
+  h2:hover a.anchor, h3:hover a.anchor, h4:hover a.anchor, a.anchor:focus-visible {{ opacity: 1; }}
   a {{ color: var(--link); text-underline-offset: 2px; }}
   code {{ font: 0.88em/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace; background: var(--code);
          padding: 0.1em 0.3em; border-radius: 4px; }}
