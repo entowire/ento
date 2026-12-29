@@ -25,6 +25,8 @@ pub use terminal::read_hidden_line;
 pub use tunnel::{TunDevice, cleanup_exit_policy_routing, iface_exists, ipv4_routes};
 
 pub const DEFAULT_DIR: &str = "/var/lib/ento";
+/// The file in the state directory with what is not in the ledger.
+pub const AUX_FILE: &str = "aux.json";
 /// How a person gets the rights that ento needs.
 pub const WITH_RIGHTS: &str = "as root";
 /// Part of an error's text if the person has too few rights.

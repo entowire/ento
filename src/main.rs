@@ -50,6 +50,19 @@ falls back to the main routing table once the TUN closes.";
 const SYSTEM_COMMANDS: &str = "\n  service    Run ento as a Windows service";
 #[cfg(not(windows))]
 const SYSTEM_COMMANDS: &str = "";
+#[cfg(unix)]
+const HARDWARE_COMMANDS: &str = "  keys       Seal or unseal on-disk device keys in TPM 2.0
+  fido2      Inspect FIDO2 security keys (read-only check for Nitrokey/YubiKey)
+";
+#[cfg(unix)]
+const HARDWARE_OPTIONS: &str = "  --tpm-device PATH        TPM 2.0 device or swtpm socket (default: /dev/tpmrm0, env: ENTO_TPM_DEVICE)
+  --fido2-device PATH      FIDO2 /dev/hidrawN path (auto-detected if omitted, env: ENTO_FIDO2_DEVICE)
+";
+// TPM and FIDO2 keys cannot be used on Windows.
+#[cfg(windows)]
+const HARDWARE_COMMANDS: &str = "";
+#[cfg(windows)]
+const HARDWARE_OPTIONS: &str = "";
 
 fn print_main_help() {
     println!(
@@ -81,9 +94,7 @@ Admins, keys & recovery:
   sign       Add a signature to a multi-admin or recovery proposal file
   submit     Submit a signed proposal file through the running daemon
   recover    Recover a network onto new/existing nodes using the recovery key
-  keys       Seal or unseal on-disk device keys in TPM 2.0
-  fido2      Inspect FIDO2 security keys (read-only check for Nitrokey/YubiKey)
-
+{HARDWARE_COMMANDS}
 Infrastructure:
   relay      Run a stateless third-party blind TCP relay
   release    Verify a signed release, or make one{SYSTEM_COMMANDS}
@@ -92,9 +103,7 @@ Global options:
   -d, --dir DIR            State directory (default: {DEFAULT_DIR}, env: ENTO_DIR)
   -k, --key FILE           Encrypted admin/recovery key file (repeatable, env: ENTO_KEY)
   --passphrase-file FILE   Read key passphrase from FILE (env: ENTO_PASSPHRASE)
-  --tpm-device PATH        TPM 2.0 device or swtpm socket (default: /dev/tpmrm0, env: ENTO_TPM_DEVICE)
-  --fido2-device PATH      FIDO2 /dev/hidrawN path (auto-detected if omitted, env: ENTO_FIDO2_DEVICE)
-  -V, --version            Show version
+{HARDWARE_OPTIONS}  -V, --version            Show version
   -h, --help               Show help (use 'ento <command> --help' for details)"
     );
 }
@@ -1231,12 +1240,12 @@ fn cmd_service(opts: GlobalOpts) -> Result<(), String> {
             }
             read_up_options(&opts.dir, up)?;
             ento::store::atomic_write(&file, up.join("\n").as_bytes())
-                .map_err(|e| format!("write {}: {e}", file.display()))?;
+                .map_err(|e| format!("write {}: {e} (run it {})", file.display(), sys::WITH_RIGHTS))?;
             sys::install_service()?;
             if opts.dir.join("identity.json").exists() {
                 println!("The ento service is running and starts with Windows.");
             } else {
-                println!("The ento service is installed. Join a network, then run 'ento service install' again.");
+                println!("The ento service is installed. Join a network, then start it with 'net start ento'.");
             }
             Ok(())
         }

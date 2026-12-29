@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds the release of the version in Cargo.toml, from a clean commit, into dist/VERSION/ and tags it:
-# static binaries, .deb and .rpm packages, the files that add their repositories, container images, the Android app, the source, SHA256SUMS, and
+# static binaries, .deb and .rpm packages, the files that add their repositories, container images, the installer for Windows, the Android app, the source, SHA256SUMS, and
 # ento-VERSION.release, which names them all and is signed with a release key: the SSH agents in
 # ENTO_RELEASE_AGENTS (colon-separated) must hold both keys of one pair; the FIDO2 key needs a touch.
 # The app's signing key must be in the environment, as android/build.sh describes.
@@ -30,6 +30,7 @@ for a in amd64 arm64; do
   docker save "ento:$v" ento:latest | gzip -9n >"$out/ento-container-$v-$a.tar.gz"
 done
 packaging/repo-files.sh "$out"
+packaging/windows/build.sh "$out/ento-$v-windows-amd64.msi" >/dev/null
 android/build.sh "$out/ento-$v.apk" >/dev/null
 git archive --format=tar.gz --prefix="ento-$v/" -o "$out/ento-$v-source.tar.gz" HEAD
 files=("$out"/*)

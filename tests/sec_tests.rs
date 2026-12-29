@@ -144,12 +144,12 @@ fn unreadable_acceptor_proposer_and_chain_stop_node() {
     assert!(PaxosNode::restart(1, node_sk, DiskStore::open(&d).unwrap()).is_err());
     fs::remove_file(d.join("chain.bin")).unwrap();
 
-    // Damaged aux.json must name aux.json in the error message
-    fs::write(d.join("aux.json"), b"{bad json").unwrap();
+    // The error message about a damaged file names it
+    fs::write(d.join(ento::sys::AUX_FILE), b"{bad json").unwrap();
     let aux_err = DiskStore::open(&d).unwrap_err().to_string();
     assert!(
-        aux_err.contains("aux.json"),
-        "expected aux.json path in error, got: {aux_err}"
+        aux_err.contains(ento::sys::AUX_FILE),
+        "expected the path in the error, got: {aux_err}"
     );
 
     let _ = fs::remove_dir_all(&d);
@@ -169,7 +169,7 @@ fn atomic_write_does_not_overwrite_unrelated_tmp_file_and_cleans_own_stale_tmps(
     assert_eq!(fs::read(&target).unwrap(), b"key-material");
 
     // Stale temp files for own state files are removed; unrelated temp files stay intact.
-    let stale_own = d.join(".aux.json.ento-tmp-99999-0123456789abcdef");
+    let stale_own = d.join(format!(".{}.ento-tmp-99999-0123456789abcdef", ento::sys::AUX_FILE));
     let stale_other = d.join(".other.key.ento-tmp-99999-0123456789abcdef");
     fs::write(&stale_own, b"stale").unwrap();
     fs::write(&stale_other, b"keep-other").unwrap();
@@ -360,7 +360,8 @@ fn blind_relay_connect_nonblocking_returns_immediately() {
         "connect_nonblocking must not block"
     );
     if let Ok(mut client) = res {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        // Windows tries a closed port for about 2 s.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let mut saw_err = false;
         while std::time::Instant::now() < deadline {
             if client.pump().is_err() {

@@ -30,6 +30,8 @@ pub fn ctl_call(dir: &Path, req: &CtlRequest) -> Result<String, String> {
                 "ento isn't running for {} (start it with 'ento up')",
                 dir.display()
             )
+        } else if e.kind() == io::ErrorKind::PermissionDenied {
+            format!("permission denied accessing {} (run it {})", dir.display(), crate::sys::WITH_RIGHTS)
         } else {
             format!("cannot connect to running daemon at {}: {e}", sock_path.display())
         }

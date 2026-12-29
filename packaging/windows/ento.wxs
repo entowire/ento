@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The installer for Windows, built with wixl by build.sh. The state in C:\ProgramData\ento is not part of it, so it
+     stays when ento is removed or upgraded. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="ento" Language="1033" Version="$(var.Version)" Manufacturer="$(var.Maintainer)"
+           UpgradeCode="7D1B0A52-6F0C-4B7E-9C55-2E8F3A1C94D6">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine"
+             Description="$(var.Description)" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of ento is installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="ARPURLINFOABOUT" Value="$(var.Homepage)" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="ento">
+          <Component Id="Program" Guid="5E0C1E0B-3D0F-4C7B-8B86-0D3A4C5F7E21" Win64="yes">
+            <File Id="ento.exe" Source="ento.exe" KeyPath="yes" />
+            <!-- In the same component: as its own one, an upgrade would skip it and then remove the old one. -->
+            <File Id="wintun.dll" Source="wintun.dll" />
+            <!-- Without a network it ends again by itself; 'ento service install' starts it after a join. -->
+            <ServiceInstall Id="Service" Name="ento" DisplayName="ento network" Type="ownProcess" Start="auto"
+                            ErrorControl="normal" Arguments="service run"
+                            Description="Connects this computer to its ento network." />
+            <ServiceControl Id="ServiceControl" Name="ento" Start="install" Stop="both" Remove="uninstall" Wait="no" />
+            <Environment Id="Path" Name="PATH" Action="set" Part="last" Permanent="no" System="yes" Value="[INSTALLDIR]" />
+          </Component>
+          <Component Id="Texts" Guid="0F4D2C39-7B1E-4A86-B6D3-C2A95E10F748" Win64="yes">
+            <File Id="LICENSE" Name="LICENSE.txt" Source="LICENSE" KeyPath="yes" />
+            <File Id="NOTICES" Name="NOTICES.txt" Source="NOTICES" />
+            <File Id="wintunLicense" Name="wintun-LICENSE.txt" Source="wintun-LICENSE.txt" />
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+
+    <Feature Id="Main" Title="ento" Level="1">
+      <ComponentRef Id="Program" />
+      <ComponentRef Id="Texts" />
+    </Feature>
+  </Product>
+</Wix>

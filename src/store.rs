@@ -248,7 +248,7 @@ struct AuxState {
 }
 
 /// Crash-safe on-disk state directory for one ento device/node.
-/// Clones share one in-memory `AuxState` behind a mutex so updates to `aux.json`
+/// Clones share one in-memory `AuxState` behind a mutex so updates to its file
 /// (`halted_fork`, `last_current`, `gens`) never overwrite one another.
 #[derive(Debug, Clone)]
 pub struct DiskStore {
@@ -260,7 +260,7 @@ impl DiskStore {
     pub fn open(dir: impl AsRef<Path>) -> Result<Self, StoreError> {
         let dir = dir.as_ref().to_path_buf();
         crate::sys::create_state_dir(&dir)?;
-        let aux_path = dir.join("aux.json");
+        let aux_path = dir.join(crate::sys::AUX_FILE);
         let aux = match fs::read_to_string(&aux_path) {
             Ok(raw) => serde_json::from_str(&raw).map_err(|e| {
                 StoreError::DamagedState(format!(
@@ -285,13 +285,14 @@ impl DiskStore {
     /// Delete leftover `.ento-tmp-*` files for this store's own state files after a crash.
     /// Only call while the state directory `.lock` is held so no other daemon is writing here.
     pub fn cleanup_stale_tmp_files(&self) {
-        const OWN_PREFIXES: [&str; 5] = [
-            ".identity.json.ento-tmp-",
-            ".aux.json.ento-tmp-",
-            ".chain.bin.ento-tmp-",
-            ".paxos_acceptor.bin.ento-tmp-",
-            ".paxos_proposer.bin.ento-tmp-",
-        ];
+        let own_prefixes = [
+            "identity.json",
+            crate::sys::AUX_FILE,
+            "chain.bin",
+            "paxos_acceptor.bin",
+            "paxos_proposer.bin",
+        ]
+        .map(|name| format!(".{name}.ento-tmp-"));
         let Ok(entries) = fs::read_dir(&self.dir) else {
             return;
         };
@@ -300,7 +301,7 @@ impl DiskStore {
             let Some(name_str) = name.to_str() else {
                 continue;
             };
-            if OWN_PREFIXES.iter().any(|p| name_str.starts_with(p)) {
+            if own_prefixes.iter().any(|p| name_str.starts_with(p)) {
                 let _ = fs::remove_file(entry.path());
             }
         }
@@ -333,7 +334,7 @@ impl DiskStore {
 
     fn flush_aux_locked(&self, aux: &AuxState) -> Result<(), StoreError> {
         let bytes = serde_json::to_vec_pretty(aux)?;
-        atomic_write(&self.dir.join("aux.json"), &bytes)?;
+        atomic_write(&self.dir.join(crate::sys::AUX_FILE), &bytes)?;
         Ok(())
     }
 

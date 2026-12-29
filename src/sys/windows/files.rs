@@ -262,6 +262,9 @@ fn process_token(access: u32) -> io::Result<OwnedHandle> {
 
 /// Opens the service's log to add to it; only administrators and the system can read it.
 pub(super) fn open_log(path: &Path) -> io::Result<File> {
+    if let Some(dir) = path.parent() {
+        create_state_dir(dir)?;
+    }
     if std::fs::metadata(path).is_ok_and(|m| m.len() > 5 << 20) {
         let _ = std::fs::rename(path, path.with_extension("log.1"));
     }

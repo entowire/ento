@@ -52,6 +52,8 @@ pub use terminal::read_hidden_line;
 pub use tunnel::{TunDevice, cleanup_exit_policy_routing, iface_exists, ipv4_routes};
 
 pub const DEFAULT_DIR: &str = r"C:\ProgramData\ento";
+/// The file in the state directory with what is not in the ledger. Windows reserves the name "aux".
+pub const AUX_FILE: &str = "device.json";
 /// How a person gets the rights that ento needs.
 pub const WITH_RIGHTS: &str = "as administrator";
 /// Part of an error's text if the person has too few rights.

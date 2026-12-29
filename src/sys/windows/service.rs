@@ -161,7 +161,8 @@ pub fn uninstall_service() -> Result<(), String> {
 }
 
 type Work = Box<dyn FnOnce() -> Result<(), String> + Send>;
-static WORK: Mutex<Option<Work>> = Mutex::new(None);
+/// What the service does, and the file for its output.
+static WORK: Mutex<Option<(PathBuf, Work)>> = Mutex::new(None);
 static STATUS: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(null_mut());
 static STATE: AtomicU32 = AtomicU32::new(SERVICE_START_PENDING);
 
@@ -196,6 +197,18 @@ unsafe extern "system" fn on_control(
     0
 }
 
+fn write_output_to(log: &Path) {
+    // Without a log it still works.
+    if let Ok(file) = files::open_log(log) {
+        let h = file.as_raw_handle();
+        unsafe {
+            SetStdHandle(STD_OUTPUT_HANDLE, h);
+            SetStdHandle(STD_ERROR_HANDLE, h);
+        }
+        let _ = file.into_raw_handle(); // stays open until the end
+    }
+}
+
 unsafe extern "system" fn service_main(_: u32, _: *mut windows_sys::core::PWSTR) {
     let status = unsafe { RegisterServiceCtrlHandlerExW(wide(NAME).as_ptr(), Some(on_control), null()) };
     STATUS.store(status as _, Ordering::SeqCst);
@@ -205,7 +218,10 @@ unsafe extern "system" fn service_main(_: u32, _: *mut windows_sys::core::PWSTR)
     }
     let work = WORK.lock().unwrap_or_else(|e| e.into_inner()).take();
     report(SERVICE_RUNNING, false);
-    let failed = match work.map(|work| work()) {
+    if let Some((log, _)) = &work {
+        write_output_to(log);
+    }
+    let failed = match work.map(|(_, work)| work()) {
         Some(Err(e)) => {
             eprintln!("ento: {e}");
             true
@@ -217,16 +233,7 @@ unsafe extern "system" fn service_main(_: u32, _: *mut windows_sys::core::PWSTR)
 
 /// Runs `work` as the service, with its output in the file `log`. Only Windows' service manager can start it.
 pub fn run_service(log: &Path, work: Work) -> Result<(), String> {
-    // Without a log it still works.
-    if let Ok(file) = files::open_log(log) {
-        let h = file.as_raw_handle();
-        unsafe {
-            SetStdHandle(STD_OUTPUT_HANDLE, h);
-            SetStdHandle(STD_ERROR_HANDLE, h);
-        }
-        let _ = file.into_raw_handle(); // stays open until the end
-    }
-    *WORK.lock().unwrap_or_else(|e| e.into_inner()) = Some(work);
+    *WORK.lock().unwrap_or_else(|e| e.into_inner()) = Some((log.to_path_buf(), work));
     let mut name = wide(NAME);
     let table = [
         SERVICE_TABLE_ENTRYW { lpServiceName: name.as_mut_ptr(), lpServiceProc: Some(service_main) },

@@ -5,7 +5,8 @@ import json, pathlib, re, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TARGETS = (('ento', 'x86_64-unknown-linux-musl'), ('ento', 'aarch64-unknown-linux-musl'),
-           ('ento', 'armv7-unknown-linux-musleabihf'), ('ento-android', 'aarch64-linux-android'))
+           ('ento', 'armv7-unknown-linux-musleabihf'),
+           ('ento', 'x86_64-pc-windows-gnu'), ('ento-android', 'aarch64-linux-android'))
 FILES = ('LICENSE', 'LICENCE', 'COPYING', 'NOTICE', 'COPYRIGHT', 'UNLICENSE')
 COMMON = {n: pathlib.Path('/usr/share/common-licenses') / n for n in ('MPL-2.0', 'Apache-2.0')}  # for what ships no license file
 

@@ -8,7 +8,7 @@ There is no control server to trust: admins sign every change, a few of your own
 nodes) put the changes in order, and every device checks the signed ledger for itself.
 
 One static binary, `ento`, does all of it on Linux (amd64, arm64 and armv7), in userspace.
-[An app](#12-android) makes an Android phone a device of the network.
+It also runs [on Windows](#13-windows), and [an app](#12-android) makes an Android phone a device of the network.
 The protocol is in [protocol/protocol.md](protocol/protocol.md), also at
 https://entowire.com/protocol. This is its reference implementation, in Rust.
 
@@ -196,7 +196,7 @@ ento admin keygen test.key --fido2
 Keep a second admin key.
 
 ## 7. Nodes
-Any Linux device can become a node later, while it runs, and a device again:
+Any device except a phone can become a node later, while it runs, and a device again:
 
 ```sh
 ento node add --key admin.key DEVICE HOST:7777    # its name or number in `ento status`
@@ -311,12 +311,40 @@ about all names, and ento passes the others on to the phone's own DNS servers, a
 
 - The phone's device keys are encrypted with a key that stays in the phone's key storage, so they work
   only there. They are not in backups.
-- The app is a device only: administration, nodes and exits stay on Linux.
+- The app is a device only: administration, nodes and exits stay on the other systems.
 - To start ento with the phone, turn on "Always-on VPN" for it in Android's VPN settings.
 - Android runs one VPN at a time, so ento and another VPN app exclude each other.
 - With an exit in use, the phone's local network (such as a printer) is not reachable.
 
-## 13. Building and testing
+## 13. Windows
+Every release has `ento-VERSION-windows-amd64.msi` for 64-bit Windows 10 (version 1803) or later. Open it to
+install ento, and again for a newer version. It puts `ento` on the `PATH` and adds the service `ento`. Then,
+in a terminal that runs as administrator:
+
+```powershell
+ento join --name laptop 'ento://203.0.113.10:7777/...'
+ento service install --name-as home      # starts it, now and with Windows; takes the options of `up`
+ento status
+```
+
+- The commands are the same as on Linux, and so are the messages. The state is in `C:\ProgramData\ento`,
+  which only administrators can read, and the service writes to `ento.log` there. Removing ento leaves it.
+- With `--name-as`, Windows asks ento only about the names of the network. Where an organisation manages
+  these rules, ento uses the `hosts` file.
+- The clock must be right to within five minutes, or no traffic passes; ento warns about it.
+- Windows Firewall treats the network like any other, and blocks ping and most services by default. A node
+  also needs its port open:
+
+  ```powershell
+  New-NetFirewallRule -DisplayName 'ento node' -Direction Inbound -Protocol UDP -LocalPort 7777 -Action Allow
+  ```
+- With an exit in use, the local network stays reachable.
+- As an exit, or as the way into another network, use a Linux device.
+- Admin and recovery keys are files with a passphrase: security keys and the TPM cannot be used on Windows.
+
+The tunnel uses the [Wintun](https://www.wintun.net) driver, which the installer brings along, as signed by its authors.
+
+## 14. Building and testing
 ```sh
 cargo build --release                       # needs a C compiler and cmake
 cargo test
@@ -332,9 +360,12 @@ serves to test other implementations. `protocol/model/` has the TLA+ model of th
 `android/build.sh OUT.apk` builds the app: `android/native/` is ento as a library, `android/app/` the app
 around it. With `--debug` it also runs in the emulator.
 
+`packaging/windows/build.sh OUT.msi` builds the installer for Windows, in a container on Linux. What depends on
+the system is in `src/sys/`, once for Linux and Android and once for Windows.
+
 `packaging/release.sh` builds and signs a release and `packaging/publish.sh` publishes it.
 
-## 14. License
+## 15. License
 Copyright 2026 Marius David.
 
 - **Implementation:** GNU General Public License, version 3 or later (`GPL-3.0-or-later`). See `LICENSE`; `NOTICES` has the licenses of the software it contains.

@@ -61,6 +61,9 @@ mod tests {
         assert!(start.elapsed() >= Duration::from_millis(45), "both were cleared");
     }
 
+    /// Windows receives on all of 127.0.0.0/8, but sends only from its first address.
+    const OTHER_LOOPBACK: &str = if cfg!(windows) { "127.0.0.1" } else { "127.0.0.2" };
+
     /// A connected client only accepts an answer from the address that it asked.
     fn answers_from(node: &NodeUdp, client: &str, asked: &str) {
         let c = UdpSocket::bind((client, 0)).unwrap();
@@ -86,7 +89,7 @@ mod tests {
     fn answers_leave_from_the_address_that_was_asked() {
         let node = NodeUdp::bind(0).unwrap();
         answers_from(&node, "127.0.0.1", "127.0.0.1");
-        answers_from(&node, "127.0.0.1", "127.0.0.2");
+        answers_from(&node, "127.0.0.1", OTHER_LOOPBACK);
         if node.v6 && UdpSocket::bind("[::1]:0").is_ok() {
             answers_from(&node, "::1", "::1");
         }
@@ -95,6 +98,6 @@ mod tests {
     #[test]
     fn works_without_ipv6() {
         let node = NodeUdp::bind_v4(0).unwrap();
-        answers_from(&node, "127.0.0.1", "127.0.0.2");
+        answers_from(&node, "127.0.0.1", OTHER_LOOPBACK);
     }
 }
