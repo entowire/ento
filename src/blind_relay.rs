@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 
 use rustls::ClientConnection;
@@ -206,20 +205,6 @@ impl BlindRelayHub {
     }
 }
 
-/// Request TCP_MAXSEG <= 1200 on a socket (section 4.1: first TLS message fits smaller MTU paths).
-pub fn set_tcp_maxseg_1200(fd: i32) {
-    let mss: libc::c_int = 1200;
-    unsafe {
-        libc::setsockopt(
-            fd,
-            libc::IPPROTO_TCP,
-            libc::TCP_MAXSEG,
-            (&mss as *const libc::c_int).cast(),
-            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        );
-    }
-}
-
 /// Non-blocking client session to a third-party blind TCP/TLS 1.3 relay (section 4.1).
 pub struct BlindRelayClient {
     pub host_port: HostPort,
@@ -272,7 +257,7 @@ impl BlindRelayClient {
         wg_priv: [u8; 32],
         wg_pub: [u8; 32],
     ) -> Result<Self, String> {
-        let stream = crate::tun::connect_tcp_marked(addr, 2000)
+        let stream = crate::sys::connect_tcp(addr, 2000)
             .map_err(|e| format!("connect blind relay {addr}: {e}"))?;
         Self::from_stream(host_port, stream, true, wg_priv, wg_pub)
     }
@@ -285,7 +270,7 @@ impl BlindRelayClient {
         wg_priv: [u8; 32],
         wg_pub: [u8; 32],
     ) -> Result<Self, String> {
-        let (stream, tcp_connected) = crate::tun::connect_tcp_marked_nonblocking(addr)
+        let (stream, tcp_connected) = crate::sys::start_connect_tcp(addr)
             .map_err(|e| format!("connect blind relay {addr}: {e}"))?;
         Self::from_stream(host_port, stream, tcp_connected, wg_priv, wg_pub)
     }
@@ -347,7 +332,7 @@ impl BlindRelayClient {
             if self.connect_started.elapsed() >= Duration::from_secs(RELAY_CONNECT_TIMEOUT_SECS) {
                 return Err("blind relay tcp connect timed out".into());
             }
-            match crate::tun::check_tcp_connect_ready(self.stream.as_raw_fd()) {
+            match crate::sys::tcp_connected(&self.stream) {
                 Ok(false) => return Ok(Vec::new()),
                 Ok(true) => {
                     self.tcp_connected = true;

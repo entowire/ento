@@ -3,7 +3,6 @@ mod ctl;
 mod join;
 mod names;
 mod node;
-mod node_udp;
 mod other_nodes;
 mod relay;
 mod tunnel_dns;
@@ -26,8 +25,6 @@ use tunnel_dns::{TunnelDns, dns_address};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,12 +51,12 @@ use crate::host::Host;
 use crate::ledger::State;
 use crate::limits::{RELAY_PACKET_DROP_QUEUE_BYTES, SESSION_MAX_QUEUED_TX_BYTES};
 use crate::paxos::{FreshnessTracker, PaxosNode};
-use crate::sys::{self, Interest, Source};
+use crate::sys::{self, Interest, LocalListener, LocalStream, Source, bind_udp};
 use crate::psk::PskManager;
 use crate::store::DiskStore;
 use crate::tls::{build_client_config, build_server_config, export_auth_binding, export_reflex};
 use crate::tun::{
-    TunDevice, TunRequest, bind_udp, cleanup_exit_policy_routing, iface_exists, warn_ipv4_overlap,
+    TunDevice, TunRequest, cleanup_exit_policy_routing, iface_exists, warn_ipv4_overlap,
 };
 use crate::types::{
     Auth, Entry, EntryBody, HostPort, KeySignature, PeerPayload, Prefix, Via,
@@ -742,7 +739,7 @@ struct Daemon {
     v4: Ipv4Addr,
     active_exit: Option<u32>,
     ctl_path: PathBuf,
-    ctl_listener: UnixListener,
+    ctl_listener: LocalListener,
     tun: TunDevice,
     paxos: PaxosNode<DiskStore>,
     data_wg: WgEngine,
@@ -766,13 +763,13 @@ struct Daemon {
     peer_via: BTreeMap<u32, Via>,
     psk_needed: VecDeque<u32>,
     inflight_offer_reqs: BTreeMap<u32, u32>,
-    pending_client_submits: BTreeMap<u32, (UnixStream, Instant)>,
-    waiting_sync_submits: Vec<(UnixStream, u64, Instant)>,
+    pending_client_submits: BTreeMap<u32, (LocalStream, Instant)>,
+    waiting_sync_submits: Vec<(LocalStream, u64, Instant)>,
     pending_node_use: Option<PendingNodeUse>,
-    node_ctrl_udp: Option<node_udp::NodeUdp>,
+    node_ctrl_udp: Option<sys::NodeUdp>,
     node_ctrl_wg: Option<WgEngine>,
     node_ctrl_net: Option<ControlNet>,
-    node_peer_udp: BTreeMap<[u8; 32], node_udp::UdpPath>,
+    node_peer_udp: BTreeMap<[u8; 32], sys::UdpPath>,
     node_reflex: BTreeMap<[u8; 8], [u8; 32]>,
     node_sessions: Vec<NodeServerSession>,
     peer_node_conns: BTreeMap<u32, PeerNodeConn>,
@@ -917,15 +914,9 @@ impl Daemon {
             if is_node { "node" } else { "device" }
         );
 
-        // Bind local UNIX control socket with strict 0600 permissions regardless of umask
         let ctl_path = dir.join("ctl.sock");
-        let _ = std::fs::remove_file(&ctl_path);
-        let ctl_listener = UnixListener::bind(&ctl_path).map_err(|e| format!("bind ctl.sock: {e}"))?;
-        std::fs::set_permissions(&ctl_path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("chmod ctl.sock 0600: {e}"))?;
-        ctl_listener
-            .set_nonblocking(true)
-            .map_err(|e| format!("nonblock ctl.sock: {e}"))?;
+        let ctl_listener =
+            sys::listen_locally(&ctl_path).map_err(|e| format!("open {}: {e}", ctl_path.display()))?;
 
         // Data plane: userspace WireGuard + PSK manager + stateful receiver filter + direct-path UDP (DF=1)
         let mut data_wg = WgEngine::new(wg_priv, WG_DATA_MTU);

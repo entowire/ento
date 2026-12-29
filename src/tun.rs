@@ -2,11 +2,12 @@ use std::collections::{BTreeSet, VecDeque};
 use std::ffi::CString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::Arc;
 
 use crate::host::Host;
+use crate::sys::ENTO_FWMARK;
 use crate::types::{Prefix, Prefix4};
 
 const IFF_TUN: libc::c_short = 0x0001;
@@ -14,8 +15,6 @@ const IFF_NO_PI: libc::c_short = 0x1000;
 const TUNSETIFF: libc::c_ulong = 0x4004_54ca;
 const TUNGETIFF: libc::c_ulong = 0x8004_54d2;
 
-/// Firewall mark (`"ENTO"`) set on all outer control/data/relay sockets so they bypass our exit table.
-pub const ENTO_FWMARK: u32 = 0x454e_544f;
 /// Dedicated Linux routing table for `--exit` default routes (separate from `wg-quick`'s 51820).
 pub const ENTO_ROUTE_TABLE: u32 = 51890;
 const ENTO_RULE_PRIO_SUPPRESS: u32 = 9999;
@@ -698,196 +697,6 @@ fn nl_rule(
     nl_exchange(&mut msg)
 }
 
-/// Set `SO_MARK` on a socket (requires CAP_NET_ADMIN; ignored if unprivileged).
-pub fn set_socket_mark(fd: i32, mark: u32) {
-    unsafe {
-        libc::setsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            libc::SO_MARK,
-            (&mark as *const u32).cast(),
-            std::mem::size_of::<u32>() as libc::socklen_t,
-        );
-    }
-}
-
-/// Start a non-blocking TCP connection with `SO_MARK = ENTO_FWMARK` and `TCP_MAXSEG = 1200`
-/// set BEFORE `connect()`. Returns `(stream, connected_immediately)`.
-pub fn connect_tcp_marked_nonblocking(addr: SocketAddr) -> io::Result<(TcpStream, bool)> {
-    let domain = match addr {
-        SocketAddr::V4(_) => libc::AF_INET,
-        SocketAddr::V6(_) => libc::AF_INET6,
-    };
-    let fd = unsafe {
-        libc::socket(
-            domain,
-            libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
-            0,
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    set_socket_mark(fd, ENTO_FWMARK);
-    let mss: libc::c_int = 1200;
-    unsafe {
-        libc::setsockopt(
-            fd,
-            libc::IPPROTO_TCP,
-            libc::TCP_MAXSEG,
-            (&mss as *const libc::c_int).cast(),
-            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        );
-    }
-
-    let ret = match addr {
-        SocketAddr::V4(v4) => {
-            let mut sa: libc::sockaddr_in = unsafe { std::mem::zeroed() };
-            sa.sin_family = libc::AF_INET as libc::sa_family_t;
-            sa.sin_port = v4.port().to_be();
-            sa.sin_addr = libc::in_addr {
-                s_addr: u32::from_ne_bytes(v4.ip().octets()),
-            };
-            unsafe {
-                libc::connect(
-                    fd,
-                    (&sa as *const libc::sockaddr_in).cast(),
-                    std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
-                )
-            }
-        }
-        SocketAddr::V6(v6) => {
-            let mut sa: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
-            sa.sin6_family = libc::AF_INET6 as libc::sa_family_t;
-            sa.sin6_port = v6.port().to_be();
-            sa.sin6_addr = libc::in6_addr {
-                s6_addr: v6.ip().octets(),
-            };
-            unsafe {
-                libc::connect(
-                    fd,
-                    (&sa as *const libc::sockaddr_in6).cast(),
-                    std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
-                )
-            }
-        }
-    };
-
-    let connected = if ret < 0 {
-        let err = io::Error::last_os_error();
-        if err.raw_os_error() != Some(libc::EINPROGRESS) {
-            unsafe { libc::close(fd) };
-            return Err(err);
-        }
-        false
-    } else {
-        true
-    };
-
-    let stream = unsafe { TcpStream::from_raw_fd(fd) };
-    let _ = stream.set_nodelay(true);
-    Ok((stream, connected))
-}
-
-/// Non-blocking check whether an in-progress `connect()` on `fd` has finished.
-/// Returns `Ok(false)` while still connecting, `Ok(true)` when connected, or `Err` on connect failure.
-pub fn check_tcp_connect_ready(fd: i32) -> io::Result<bool> {
-    let mut pfd = libc::pollfd {
-        fd,
-        events: libc::POLLOUT,
-        revents: 0,
-    };
-    let pr = unsafe { libc::poll(&mut pfd, 1, 0) };
-    if pr < 0 {
-        let err = io::Error::last_os_error();
-        if err.kind() == io::ErrorKind::Interrupted {
-            return Ok(false);
-        }
-        return Err(err);
-    }
-    if pr == 0 {
-        return Ok(false);
-    }
-    let mut so_err: libc::c_int = 0;
-    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-    let r = unsafe {
-        libc::getsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            libc::SO_ERROR,
-            (&mut so_err as *mut libc::c_int).cast(),
-            &mut len,
-        )
-    };
-    if r < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if so_err != 0 {
-        return Err(io::Error::from_raw_os_error(so_err));
-    }
-    Ok(true)
-}
-
-/// Connect a TCP socket with `SO_MARK = ENTO_FWMARK` and `TCP_MAXSEG = 1200` set BEFORE `connect()`,
-/// so even the initial SYN bypasses `--exit` policy routing and advertises MSS 1200.
-pub fn connect_tcp_marked(addr: SocketAddr, timeout_ms: i32) -> io::Result<TcpStream> {
-    let (stream, connected) = connect_tcp_marked_nonblocking(addr)?;
-    if !connected {
-        let fd = stream.as_raw_fd();
-        let mut pfd = libc::pollfd {
-            fd,
-            events: libc::POLLOUT,
-            revents: 0,
-        };
-        let pr = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
-        if pr <= 0 {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "tcp connect timed out"));
-        }
-        let mut so_err: libc::c_int = 0;
-        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-        unsafe {
-            libc::getsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                libc::SO_ERROR,
-                (&mut so_err as *mut libc::c_int).cast(),
-                &mut len,
-            );
-        }
-        if so_err != 0 {
-            return Err(io::Error::from_raw_os_error(so_err));
-        }
-    }
-    Ok(stream)
-}
-
-/// Bind a non-blocking UDP socket with `SO_MARK = ENTO_FWMARK`, optionally setting DF=1.
-pub fn bind_udp(addr: SocketAddr, set_df: bool) -> io::Result<UdpSocket> {
-    let sock = UdpSocket::bind(addr)?;
-    sock.set_nonblocking(true)?;
-    let fd = sock.as_raw_fd();
-    set_socket_mark(fd, ENTO_FWMARK);
-    if set_df {
-        let val: libc::c_int = match addr {
-            SocketAddr::V4(_) => libc::IP_PMTUDISC_DO,
-            SocketAddr::V6(_) => libc::IPV6_PMTUDISC_DO,
-        };
-        let (level, opt) = match addr {
-            SocketAddr::V4(_) => (libc::IPPROTO_IP, libc::IP_MTU_DISCOVER),
-            SocketAddr::V6(_) => (libc::IPPROTO_IPV6, libc::IPV6_MTU_DISCOVER),
-        };
-        unsafe {
-            libc::setsockopt(
-                fd,
-                level,
-                opt,
-                (&val as *const libc::c_int).cast(),
-                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-            );
-        }
-    }
-    Ok(sock)
-}
 
 pub fn format_prefix4(p: Prefix4) -> String {
     format!("{}/{}", Ipv4Addr::from(p.addr), p.len)

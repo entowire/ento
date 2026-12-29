@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -53,12 +52,7 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), io::Error> {
     for _ in 0..16 {
         let nonce: u64 = rand::random();
         let cand = parent.join(format!(".{fname}.ento-tmp-{pid}-{nonce:016x}"));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&cand)
-        {
+        match crate::sys::create_private(&cand) {
             Ok(f) => {
                 tmp_and_file = Some((cand, f));
                 break;

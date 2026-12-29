@@ -1,12 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
-use std::fs::{self, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::PermissionsExt;
+use std::fs;
+use std::io::{self, IsTerminal};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, Ordering};
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use aws_lc_rs::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
@@ -18,6 +15,7 @@ use crate::crypto::{Hash, PublicKey, Signature, SigningKey};
 use crate::fido2::{Fido2KeyMeta, enroll_hmac_secret, unlock_hmac_secret};
 use crate::ledger::State;
 use crate::host::Host;
+use crate::sys;
 use crate::store::{AppSealedDeviceKeys, DiskStore, NodeIdentity, atomic_write};
 use crate::tpm::{Tpm2, resolve_tpm_device, seal_device_keys, unseal_device_keys};
 use crate::types::{
@@ -575,105 +573,11 @@ pub fn load_public_key_arg(arg: &str) -> Result<PublicKey, String> {
     PublicKey::from_bytes(&bytes).map_err(|e| format!("invalid public key: {e}"))
 }
 
-// Signal-safe TTY echo restoration on Ctrl-C (SIGINT) / SIGTERM during passphrase entry.
-static TTY_ECHO_FD: AtomicI32 = AtomicI32::new(-1);
-static mut TTY_ORIG_TERMIOS: libc::termios = unsafe { std::mem::zeroed() };
-
-extern "C" fn restore_tty_on_signal(sig: libc::c_int) {
-    let fd = TTY_ECHO_FD.swap(-1, Ordering::SeqCst);
-    if fd >= 0 {
-        unsafe {
-            let orig_ptr = std::ptr::addr_of!(TTY_ORIG_TERMIOS);
-            libc::tcsetattr(fd, libc::TCSANOW, orig_ptr);
-            let nl = b"\n";
-            let _ = libc::write(fd, nl.as_ptr().cast(), 1);
-        }
-    }
-    // Restore default handler and re-raise so the process terminates with the right signal status.
-    unsafe {
-        libc::signal(sig, libc::SIG_DFL);
-        libc::raise(sig);
-    }
-}
-
-struct TtyEchoGuard {
-    fd: i32,
-    orig: libc::termios,
-    old_sigint: Option<libc::sigaction>,
-    old_sigterm: Option<libc::sigaction>,
-}
-
-impl Drop for TtyEchoGuard {
-    fn drop(&mut self) {
-        TTY_ECHO_FD.store(-1, Ordering::SeqCst);
-        unsafe {
-            libc::tcsetattr(self.fd, libc::TCSANOW, &self.orig);
-            if let Some(old) = self.old_sigint {
-                libc::sigaction(libc::SIGINT, &old, std::ptr::null_mut());
-            }
-            if let Some(old) = self.old_sigterm {
-                libc::sigaction(libc::SIGTERM, &old, std::ptr::null_mut());
-            }
-        }
-    }
-}
-
-/// Read a line from `/dev/tty` with terminal echo disabled, restoring echo even on Ctrl-C.
-fn read_tty_secret(prompt: &str) -> io::Result<String> {
-    let mut tty = OpenOptions::new().read(true).write(true).open("/dev/tty")?;
-    tty.write_all(prompt.as_bytes())?;
-    tty.flush()?;
-
-    let fd = tty.as_raw_fd();
-    let mut orig: libc::termios = unsafe { std::mem::zeroed() };
-    let _guard = if unsafe { libc::tcgetattr(fd, &mut orig) } == 0 {
-        unsafe {
-            TTY_ORIG_TERMIOS = orig;
-        }
-        TTY_ECHO_FD.store(fd, Ordering::SeqCst);
-
-        let mut sa: libc::sigaction = unsafe { std::mem::zeroed() };
-        sa.sa_sigaction = restore_tty_on_signal as *const () as usize;
-        sa.sa_flags = 0; // no SA_RESTART so read() returns EINTR immediately
-        let mut old_int: libc::sigaction = unsafe { std::mem::zeroed() };
-        let mut old_term: libc::sigaction = unsafe { std::mem::zeroed() };
-        let got_int = unsafe { libc::sigaction(libc::SIGINT, &sa, &mut old_int) } == 0;
-        let got_term = unsafe { libc::sigaction(libc::SIGTERM, &sa, &mut old_term) } == 0;
-
-        let mut noecho = orig;
-        noecho.c_lflag &= !libc::ECHO;
-        let _ = unsafe { libc::tcsetattr(fd, libc::TCSANOW, &noecho) };
-
-        Some(TtyEchoGuard {
-            fd,
-            orig,
-            old_sigint: got_int.then_some(old_int),
-            old_sigterm: got_term.then_some(old_term),
-        })
-    } else {
-        None
-    };
-
-    let mut line = String::new();
-    let mut reader = BufReader::new(&tty);
-    let read_res = reader.read_line(&mut line);
-
-    drop(_guard);
-    let _ = tty.write_all(b"\n");
-    let _ = tty.flush();
-
-    read_res?;
-    while line.ends_with('\n') || line.ends_with('\r') {
-        line.pop();
-    }
-    Ok(line)
-}
-
 /// Obtain a FIDO2 PIN without ever falling back to another key's passphrase or stdin.
 fn obtain_fido2_pin(prompt: &str) -> Result<String, String> {
     obtain_fido2_pin_with(
         |name| env::var(name).ok(),
-        || read_tty_secret(&format!("{prompt}: ")).ok(),
+        || sys::read_hidden_line(&format!("{prompt}: ")).ok(),
     )
 }
 
@@ -733,13 +637,13 @@ pub fn obtain_passphrase(
         }
     }
 
-    // Try interactive /dev/tty
-    if let Ok(p1) = read_tty_secret(&format!("{prompt_label}: ")) {
+    // Ask on the terminal
+    if let Ok(p1) = sys::read_hidden_line(&format!("{prompt_label}: ")) {
         if p1.is_empty() {
             return Err("passphrase must not be empty".into());
         }
         if confirm {
-            let p2 = read_tty_secret(&format!("Confirm {prompt_label}: "))
+            let p2 = sys::read_hidden_line(&format!("Confirm {prompt_label}: "))
                 .map_err(|e| format!("read passphrase confirmation: {e}"))?;
             if p1 != p2 {
                 return Err("passphrases do not match".into());
@@ -749,8 +653,7 @@ pub fn obtain_passphrase(
     }
 
     // Fallback: piped stdin (one line)
-    let is_tty = unsafe { libc::isatty(libc::STDIN_FILENO) } != 0;
-    if !is_tty {
+    if !io::stdin().is_terminal() {
         let mut line = String::new();
         if io::stdin().read_line(&mut line).is_ok() {
             let pass = line.trim_end_matches(&['\r', '\n'][..]).to_string();
@@ -805,13 +708,8 @@ pub fn unlock_key(
             Ok((kf, sk))
         }
         BACKEND_NONE => {
-            let mode = fs::metadata(path).map(|m| m.permissions().mode()).unwrap_or(0);
-            if mode & 0o077 != 0 {
-                eprintln!(
-                    "warning: {} has no passphrase and other users can read it (mode {:03o}); use 'chmod 600'",
-                    path.display(),
-                    mode & 0o777
-                );
+            if let Some(why) = sys::readable_by_others(path) {
+                eprintln!("warning: {} has no passphrase and {why}", path.display());
             }
             let sk = kf.read_unencrypted()?;
             Ok((kf, sk))
@@ -840,7 +738,7 @@ pub fn obtain_changed_passphrase(file: Option<&Path>) -> Result<String, String> 
         return Ok(p);
     }
     let read = |prompt: &str| {
-        read_tty_secret(prompt).map_err(|_| {
+        sys::read_hidden_line(prompt).map_err(|_| {
             "cannot read the new passphrase (no terminal; set ENTO_NEW_PASSPHRASE or pass --new-passphrase-file FILE)"
                 .to_string()
         })

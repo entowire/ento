@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 use std::env;
 use std::io::{self, IsTerminal};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process;
 
@@ -1974,7 +1973,7 @@ fn cmd_admin_passphrase(opts: &GlobalOpts, args: &[String]) -> Result<(), String
     let save = |kf: &EncryptedKeyFile| {
         kf.save(&file)?;
         // sudo must not take the file from its owner.
-        std::os::unix::fs::chown(&file, Some(owner.uid()), Some(owner.gid()))
+        ento::sys::keep_owner(&file, &owner)
             .map_err(|e| format!("{}: changed, but its owner was not kept: {e}", file.display()))
     };
     let old = EncryptedKeyFile::load(&file)?;

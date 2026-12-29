@@ -1,13 +1,12 @@
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv6Addr, TcpListener, TcpStream};
-use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 
 use rustls::ServerConnection;
 
 use crate::blind_relay::{
-    BlindRelayHub, RelayFrame, server_new_challenge, server_verify_attach, set_tcp_maxseg_1200,
+    BlindRelayHub, RelayFrame, server_new_challenge, server_verify_attach,
 };
 use crate::fabric::FrameReader;
 use crate::limits::{
@@ -37,31 +36,13 @@ fn rate_limit_key(ip: IpAddr) -> IpAddr {
     }
 }
 
-/// Raise the process soft `RLIMIT_NOFILE` up to the hard limit and return the
-/// effective maximum relay connection count that fits with FD headroom.
-fn raise_nofile_and_compute_cap() -> usize {
-    let mut rl = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
+/// As many connections as the system lets us have open, with some room for other files.
+fn connection_limit() -> usize {
+    let Some(files) = sys::raise_open_files_limit() else {
+        return RELAY_MAX_CONNECTIONS;
     };
-    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) } != 0 {
-        return RELAY_MAX_CONNECTIONS;
-    }
-    if rl.rlim_cur < rl.rlim_max {
-        let raised = libc::rlimit {
-            rlim_cur: rl.rlim_max,
-            rlim_max: rl.rlim_max,
-        };
-        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } == 0 {
-            rl.rlim_cur = rl.rlim_max;
-        }
-    }
-    if rl.rlim_cur == libc::RLIM_INFINITY {
-        return RELAY_MAX_CONNECTIONS;
-    }
-    let soft = usize::try_from(rl.rlim_cur).unwrap_or(usize::MAX);
-    let headroom = if soft >= 128 { 64 } else { 16 };
-    RELAY_MAX_CONNECTIONS.min(soft.saturating_sub(headroom).max(1))
+    let headroom = if files >= 128 { 64 } else { 16 };
+    RELAY_MAX_CONNECTIONS.min(files.saturating_sub(headroom).max(1))
 }
 
 /// Enforces blind-relay total and per-IP (or IPv6 `/64`) concurrent connection caps.
@@ -206,9 +187,9 @@ impl RelayClient {
 /// Run a standalone stateless third-party blind TCP/TLS 1.3 relay (section 4.1).
 pub fn run_blind_relay(listen_addr: &str) -> Result<(), String> {
     sys::catch_stop_signals();
-    let max_conns = raise_nofile_and_compute_cap();
+    let max_conns = connection_limit();
     let listener = TcpListener::bind(listen_addr).map_err(|e| format!("bind {listen_addr}: {e}"))?;
-    set_tcp_maxseg_1200(listener.as_raw_fd());
+    sys::limit_segments(&listener);
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let tls_cfg = build_server_config().map_err(|e| format!("tls cfg: {e}"))?;
     println!("blind relay (TLS 1.3 X25519MLKEM768) listening on {listen_addr}");
@@ -236,7 +217,7 @@ pub fn run_blind_relay(listen_addr: &str) -> Result<(), String> {
                             drop(stream);
                             continue;
                         }
-                        set_tcp_maxseg_1200(stream.as_raw_fd());
+                        sys::limit_segments(&stream);
                         let _ = stream.set_nonblocking(true);
                         let _ = stream.set_nodelay(true);
                         let (ch_priv, hello) = server_new_challenge();
@@ -263,7 +244,7 @@ pub fn run_blind_relay(listen_addr: &str) -> Result<(), String> {
                         );
                     }
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(e) if matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)) => {
+                    Err(e) if sys::too_many_open_files(&e) => {
                         accept_paused_until = Some(now_inst + Duration::from_secs(1));
                         break;
                     }

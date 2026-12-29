@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::Ipv6Addr;
-use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use rustls::ServerConnection;
 use smoltcp::iface::SocketHandle;
 
+use crate::sys::LocalStream;
 use crate::crypto::Hash;
 use crate::direct::{gather_local_candidates, handle_node_reflex_probe, is_probe_or_pong};
 use crate::fabric::{
@@ -26,7 +26,7 @@ use crate::wg::{
 };
 
 use super::other_nodes::relay_node;
-use super::node_udp::{NodeUdp, UdpPath};
+use crate::sys::{NodeUdp, UdpPath};
 use super::{
     ClientControlSession, CtlResponse, Daemon, OutboundAction, flush_tls_to_sock,
     handle_inbound_data_wg, handle_peer_payload, reconcile_data_peers, reconcile_os_routes,
@@ -165,7 +165,7 @@ pub(super) struct PeerNodeConn {
 }
 
 pub(super) enum SubmitReplyTarget {
-    CtlStream(UnixStream),
+    CtlStream(LocalStream),
     FabricSession { sock: SocketHandle, req: u32 },
     Takeover,
 }

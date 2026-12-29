@@ -6,21 +6,20 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::AsRawFd;
 
-use crate::sys::{Source, source_of};
-use crate::tun::bind_udp;
+use super::{Source, bind_udp, source_of};
 
 /// Where a packet came from, and the own address that it came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct UdpPath {
-    pub(super) remote: SocketAddr,
+pub struct UdpPath {
+    pub remote: SocketAddr,
     local: Option<IpAddr>,
 }
 
-pub(super) struct NodeUdp {
+pub struct NodeUdp {
     sock: std::net::UdpSocket,
     /// One IPv6 socket takes both families; a kernel without IPv6 gets an IPv4 one.
     v6: bool,
-    pub(super) port: u16,
+    pub port: u16,
 }
 
 /// Room for one packet-info control message, aligned as `cmsghdr` needs it.
@@ -28,7 +27,7 @@ pub(super) struct NodeUdp {
 struct Control([u8; 64]);
 
 impl NodeUdp {
-    pub(super) fn bind(port: u16) -> io::Result<Self> {
+    pub fn bind(port: u16) -> io::Result<Self> {
         match bind_udp(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)), false) {
             Err(e) if e.raw_os_error() == Some(libc::EAFNOSUPPORT) => Self::bind_v4(port),
             sock => Self::with_packet_info(sock?, true),
@@ -63,11 +62,11 @@ impl NodeUdp {
         Ok(Self { sock, v6, port })
     }
 
-    pub(super) fn source(&self) -> Source {
+    pub fn source(&self) -> Source {
         source_of(&self.sock)
     }
 
-    pub(super) fn recv(&self, buf: &mut [u8]) -> io::Result<(usize, UdpPath)> {
+    pub fn recv(&self, buf: &mut [u8]) -> io::Result<(usize, UdpPath)> {
         let mut name: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
         let mut control = Control([0; 64]);
         let mut iov = libc::iovec {
@@ -115,7 +114,7 @@ impl NodeUdp {
         Ok((n as usize, UdpPath { remote, local }))
     }
 
-    pub(super) fn send(&self, packet: &[u8], path: &UdpPath) -> io::Result<()> {
+    pub fn send(&self, packet: &[u8], path: &UdpPath) -> io::Result<()> {
         let mut name: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
         let name_len = if self.v6 {
             let a = unsafe { &mut *(&raw mut name).cast::<libc::sockaddr_in6>() };

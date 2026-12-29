@@ -1,14 +1,27 @@
 //! Linux, and Android as far as an app may use it.
 
-use std::fs::File;
+use std::fs::{File, OpenOptions, Permissions};
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::{Interest, InterfaceAddress};
+
+mod node_udp;
+mod socket;
+mod terminal;
+
+pub use node_udp::{NodeUdp, UdpPath};
+pub use socket::*;
+pub use terminal::read_hidden_line;
+
+/// The connection between the running ento and its commands, on this machine only.
+pub use std::os::unix::net::{UnixListener as LocalListener, UnixStream as LocalStream};
 
 /// Something that `wait` can wait for.
 pub type Source = RawFd;
@@ -180,4 +193,30 @@ pub fn is_tunnel(interface: &str) -> bool {
     const ARPHRD_NONE: &str = "65534";
     std::fs::read_to_string(format!("/sys/class/net/{interface}/type"))
         .is_ok_and(|kind| kind.trim() == ARPHRD_NONE)
+}
+
+/// Listens where only this user can connect. What an ento that ended left there is replaced.
+pub fn listen_locally(path: &Path) -> io::Result<LocalListener> {
+    let _ = std::fs::remove_file(path);
+    let listener = LocalListener::bind(path)?;
+    std::fs::set_permissions(path, Permissions::from_mode(0o600))?;
+    listener.set_nonblocking(true)?;
+    Ok(listener)
+}
+
+/// Creates a new file that only this user can read.
+pub fn create_private(path: &Path) -> io::Result<File> {
+    OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
+}
+
+/// If other users can read the file, says so and what to do.
+pub fn readable_by_others(path: &Path) -> Option<String> {
+    let mode = std::fs::metadata(path).ok()?.permissions().mode() & 0o777;
+    (mode & 0o077 != 0)
+        .then(|| format!("other users can read it (mode {mode:03o}); use 'chmod 600'"))
+}
+
+/// Gives a file that was replaced back to the owner that `before` tells.
+pub fn keep_owner(path: &Path, before: &std::fs::Metadata) -> io::Result<()> {
+    std::os::unix::fs::chown(path, Some(before.uid()), Some(before.gid()))
 }

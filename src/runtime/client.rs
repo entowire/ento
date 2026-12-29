@@ -1,6 +1,6 @@
-use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
+use crate::sys::LocalStream;
 use crate::codec::Encode;
 use crate::direct::{DirectManager, gather_local_candidates};
 use crate::fabric::{FabricFrame, verify_deferred_node_auth};
@@ -17,7 +17,7 @@ use super::{
 };
 
 pub(super) struct PendingNodeUse {
-    pub(super) stream: UnixStream,
+    pub(super) stream: LocalStream,
     pub(super) target_hp: HostPort,
     pub(super) node_wg: [u8; 32],
     pub(super) sess: Option<ClientControlSession>,

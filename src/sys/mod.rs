@@ -4,7 +4,7 @@
 use std::net::IpAddr;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-#[path = "linux.rs"]
+#[path = "linux/mod.rs"]
 mod imp;
 
 pub use imp::*;

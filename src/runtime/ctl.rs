@@ -1,7 +1,8 @@
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
+
+use crate::sys::LocalStream;
 
 /// Local control CLI IPC message over `DIR/ctl.sock`.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -20,7 +21,7 @@ pub enum CtlResponse {
 
 pub fn ctl_call(dir: &Path, req: &CtlRequest) -> Result<String, String> {
     let sock_path = dir.join("ctl.sock");
-    let mut stream = UnixStream::connect(&sock_path).map_err(|e| {
+    let mut stream = LocalStream::connect(&sock_path).map_err(|e| {
         if matches!(
             e.kind(),
             io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
@@ -48,7 +49,7 @@ pub fn ctl_call(dir: &Path, req: &CtlRequest) -> Result<String, String> {
 }
 
 
-pub(super) fn write_ctl_response(mut stream: UnixStream, resp: &CtlResponse) {
+pub(super) fn write_ctl_response(mut stream: LocalStream, resp: &CtlResponse) {
     if let Ok(b) = serde_json::to_vec(resp) {
         let _ = stream.write_all(&(b.len() as u32).to_be_bytes());
         let _ = stream.write_all(&b);
@@ -56,7 +57,7 @@ pub(super) fn write_ctl_response(mut stream: UnixStream, resp: &CtlResponse) {
 }
 
 
-pub(super) fn parse_ctl_request(stream: &mut UnixStream) -> Result<CtlRequest, String> {
+pub(super) fn parse_ctl_request(stream: &mut LocalStream) -> Result<CtlRequest, String> {
     let mut len_b = [0u8; 4];
     stream.read_exact(&mut len_b).map_err(|_| "short read".to_string())?;
     let len = u32::from_be_bytes(len_b) as usize;
