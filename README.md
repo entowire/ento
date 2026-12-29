@@ -38,14 +38,14 @@ sudo dnf install ./ento-VERSION-1.x86_64.rpm     # or aarch64
 ```
 
 ### Signed releases
-From 0.41.0, `ento-VERSION.release` names every file of a release by its SHA-256 and is signed with a
+`ento-VERSION.release` names every file of a release by its SHA-256 and is signed with a
 release key. There are two release keys, one in use and one kept apart, and either is enough. Each is a
 P-521 key and a FIDO2 key on one hardware security key: both must sign, and the second takes a touch.
 
 Every `ento` has the two public keys built in, so an installed one can check a newer release:
 
 ```sh
-ento release verify ento-0.41.0.release ento_0.41.0-1_amd64.deb
+ento release verify ento-VERSION.release ento_VERSION-1_amd64.deb
 ```
 
 The installer does this too. On a first installation nothing on the machine knows the keys yet, so
@@ -89,7 +89,8 @@ Check the server with:
 ento -d ./net status         # --json for scripts
 ```
 
-Afterwards, move `admin.key` and `recovery.key` off the server.
+Afterwards, move `admin.key` and `recovery.key` off the server. To never have them there, start
+[from a laptop](#3-starting-from-a-laptop) instead.
 
 ### Who may reach what
 A new network lets every device reach every other one, unless `init` had `--default-deny`. Rules name
@@ -292,7 +293,7 @@ The template uses `/var/lib/ento-%i`. Run `init` or `join` with `-d /var/lib/ent
 services of a project on the network as one device. See the `README.md` there.
 
 ## 12. Android
-From 0.42.0, a release has `ento-VERSION.apk` for Android 10 or later on 64-bit ARM phones. Open it on
+Every release has `ento-VERSION.apk` for Android 10 or later on 64-bit ARM phones. Open it on
 the phone to install it, and again for a newer version; Android itself only accepts an update with the
 same signing key.
 
