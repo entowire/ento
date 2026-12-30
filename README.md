@@ -317,6 +317,7 @@ The template reads `/etc/default/ento-%i`.
 
 Two devices keep a direct path as long as they use it. After two minutes without traffic, `ento status` shows
 `idle`; the next packets go through a relay until there is a direct path again, normally within a second.
+For a direct path it shows the address and the echo time: `[direct 198.51.100.7:41641, 12 ms]`.
 
 Direct paths need a network with an MTU of at least 1340, which nearly all have. If the MTU of a device's network
 interface is set to less, its traffic uses the relays, and `ento status` and the log say so.

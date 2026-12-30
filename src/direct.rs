@@ -433,6 +433,11 @@ impl DirectManager {
         self.peers.get(&peer_id).and_then(|p| p.direct_endpoint)
     }
 
+    /// The echo time of the direct path, in ms.
+    pub fn direct_rtt_ms(&self, peer_id: u32) -> Option<u64> {
+        self.peers.get(&peer_id).filter(|p| p.direct_endpoint.is_some()).map(|p| p.rtt_ms)
+    }
+
     /// Whether a direct path to this peer is worth its packets.
     pub fn in_use(&self, peer_id: u32) -> bool {
         self.peers.get(&peer_id).is_some_and(|p| p.in_use())

@@ -227,12 +227,6 @@ impl<S: GenStore> PskManager<S> {
         }
         let peer = self.peers.get_mut(&offer.from)?;
 
-        // Step 5 tie-break: lower number ignores peer's offer while its own offer is out.
-        // Higher number only drops its own offer AFTER validating signature, gen, time, and KEM.
-        if peer.in_flight.is_some() && self.self_id < peer.peer_id {
-            return None;
-        }
-
         // Verify signature before accepting generation or dropping own offer.
         if peer
             .peer_key
@@ -257,6 +251,14 @@ impl<S: GenStore> PskManager<S> {
                     PSK_CLOCK_SKEW_SECS / 60
                 );
             }
+            return None;
+        }
+
+        // Step 5 tie-break: lower number ignores peer's offer while its own offer is out, but remembers it.
+        // Otherwise the same bytes could come again later, when the peer no longer has the key for them.
+        // Higher number only drops its own offer AFTER validating signature, gen, time, and KEM.
+        if peer.in_flight.is_some() && self.self_id < peer.peer_id {
+            let _ = self.store.set_last_gen(peer.peer_key_hash, offer.generation);
             return None;
         }
 
@@ -324,9 +326,11 @@ impl<S: GenStore> PskManager<S> {
         let reply_hash = reply.reply_hash();
         let psk = derive_psk(&self.network, &ss, &inf.offer_hash, &reply_hash);
 
+        // An offer of the peer that we ignored meanwhile may have a higher generation.
+        let last_gen = self.store.get_last_gen(&peer.peer_key_hash).max(inf.generation);
         if self
             .store
-            .set_last_gen(peer.peer_key_hash, inf.generation)
+            .set_last_gen(peer.peer_key_hash, last_gen)
             .is_err()
         {
             return None;

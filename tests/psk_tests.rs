@@ -152,3 +152,51 @@ fn test_stalled_handshake_leads_to_a_new_key() {
     let answer = b.handle_offer(&offer, via(1), now + 90).unwrap();
     assert!(!a.handle_reply(5, &answer.reply).unwrap().trigger_handshake);
 }
+
+/// Both offer at once and the lower number ignores the other's offer. The same bytes must not be taken later,
+/// when the peer no longer has the key for them, and the pair must still agree on new keys.
+#[test]
+fn test_ignored_offer_is_refused_when_it_comes_again() {
+    let sk = [SigningKey::from_seed(b"psk-again-a"), SigningKey::from_seed(b"psk-again-b")];
+    let mut a = PskManager::new([0x11u8; 48], 2, sk[0].clone(), MemoryGenStore::default());
+    let mut b = PskManager::new([0x11u8; 48], 5, sk[1].clone(), MemoryGenStore::default());
+    a.add_peer(5, sk[1].public_key().clone());
+    b.add_peer(2, sk[0].public_key().clone());
+    let t0 = 1_770_000_000i64;
+
+    // B's clock is 10 s ahead, so its offer has the higher generation.
+    let offer_a = a.start_offer(5, via(1), t0, false).unwrap();
+    let offer_b = b.start_offer(2, via(1), t0 + 10, false).unwrap();
+    // A forged one is not remembered.
+    let mut forged = offer_b.clone();
+    forged.generation += 200;
+    assert!(a.handle_offer(&forged, via(1), t0).is_none());
+    let b_hash = sk[1].public_key().key_hash();
+    assert_eq!(a.store.get_last_gen(&b_hash), 0);
+    assert!(a.handle_offer(&offer_b, via(1), t0).is_none());
+
+    let out = b.handle_offer(&offer_a, via(1), t0 + 10).unwrap();
+    a.handle_reply(5, &out.reply).unwrap();
+    assert_eq!(a.current_psk(5), b.current_psk(2));
+    assert_eq!(a.store.get_last_gen(&b_hash), offer_b.generation, "our own offer must not lower it");
+    a.set_working_session(5, true);
+    b.set_working_session(2, true);
+
+    assert!(a.handle_offer(&offer_b, via(1), t0 + 100).is_none(), "the same offer again");
+    assert_eq!(a.current_psk(5), b.current_psk(2));
+
+    // Both sides can still offer. This time A's offer is lost, and B's next one is taken.
+    let rotation = a.start_offer(5, via(1), t0 + 101, true).unwrap();
+    let out = b.handle_offer(&rotation, via(1), t0 + 111).unwrap();
+    a.handle_reply(5, &out.reply).unwrap();
+    assert_eq!(a.current_psk(5), b.current_psk(2));
+    b.set_working_session(2, false);
+    a.start_offer(5, via(1), t0 + 120, true).unwrap();
+    let ignored = b.start_offer(2, via(1), t0 + 130, false).unwrap();
+    assert!(a.handle_offer(&ignored, via(1), t0 + 120).is_none());
+    a.cancel_pending_offer(5, t0 + 121);
+    let next = b.poll_retry(2, via(1), t0 + 135).unwrap();
+    let out = a.handle_offer(&next, via(1), t0 + 125).unwrap();
+    b.handle_reply(2, &out.reply).unwrap();
+    assert_eq!(a.current_psk(5), b.current_psk(2));
+}

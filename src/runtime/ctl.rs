@@ -112,6 +112,8 @@ pub struct DeviceStatus {
     pub allowed: bool,
     /// Where packets go to without a relay.
     pub direct: Option<SocketAddr>,
+    /// The echo time of that path.
+    pub rtt_ms: Option<u64>,
     /// No traffic with it for a while, so no direct path is kept.
     #[serde(default)]
     pub idle: bool,
@@ -146,7 +148,12 @@ impl std::fmt::Display for Status {
                 write!(f, " [node{}]", if silent { ", no answer" } else { "" })?;
             }
             if let Some(endpoint) = d.direct {
-                write!(f, " [direct {endpoint}]")?;
+                write!(f, " [direct {endpoint}")?;
+                match d.rtt_ms {
+                    Some(0) => write!(f, ", <1 ms]")?,
+                    Some(ms) => write!(f, ", {ms} ms]")?,
+                    None => write!(f, "]")?,
+                }
             } else if d.idle {
                 write!(f, " [idle]")?;
             }

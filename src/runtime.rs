@@ -1133,6 +1133,7 @@ impl Daemon {
             },
             allowed: number == self.device_id || self.peer_wg_by_id.contains_key(&number),
             direct: self.direct_mgr.direct_endpoint(number),
+            rtt_ms: self.direct_mgr.direct_rtt_ms(number),
             idle: self.peer_wg_by_id.contains_key(&number) && !self.direct_mgr.in_use(number),
             routes: dev.routes.iter().map(|r| format_prefix(r).0).collect(),
         });
