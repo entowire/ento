@@ -28,6 +28,7 @@ use windows_sys::Win32::Networking::WinSock::{
 use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
+use windows_sys::Win32::System::Threading::SetEvent;
 use windows_sys::core::GUID;
 
 use super::socket::{set_exit_in_use, to_sockaddr};
@@ -316,6 +317,7 @@ impl TunDevice {
             && let Some(refusal) = refuse_ipv6_connection(pkt)
         {
             self.refusals.push_back(refusal);
+            unsafe { SetEvent((self.lib.read_event)(self.session)) };
             return Ok(pkt.len());
         }
         let to = unsafe { (self.lib.allocate)(self.session, pkt.len() as u32) };
@@ -400,7 +402,9 @@ pub fn ipv4_routes(exclude_iface: Option<&str>) -> Vec<(Prefix4, String)> {
             continue;
         }
         let mut name = [0u16; 257];
-        unsafe { ConvertInterfaceLuidToAlias(&r.InterfaceLuid, name.as_mut_ptr(), name.len()) };
+        if unsafe { ConvertInterfaceLuidToAlias(&r.InterfaceLuid, name.as_mut_ptr(), name.len()) } != 0 {
+            continue;
+        }
         let name = from_wide(&name);
         if exclude_iface == Some(name.as_str()) {
             continue;

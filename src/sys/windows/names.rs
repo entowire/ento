@@ -4,7 +4,11 @@
 use std::io;
 use std::net::Ipv4Addr;
 use std::ptr::{null, null_mut};
+use std::sync::OnceLock;
 
+use windows_sys::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_DWORD, REG_MULTI_SZ, REG_OPTION_VOLATILE, REG_SZ,
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW, RegQueryInfoKeyW, RegSetValueExW,
@@ -30,8 +34,7 @@ impl Drop for Key {
 }
 
 impl Key {
-    /// It goes away when Windows restarts, so that a rule never outlives an ento that crashed for long.
-    fn create(path: &str) -> io::Result<Self> {
+    fn create(path: &str, options: u32) -> io::Result<Self> {
         let mut key = null_mut();
         check(unsafe {
             RegCreateKeyExW(
@@ -39,7 +42,7 @@ impl Key {
                 wide(path).as_ptr(),
                 0,
                 null(),
-                REG_OPTION_VOLATILE,
+                options,
                 KEY_WRITE,
                 null(),
                 &mut key,
@@ -92,7 +95,10 @@ pub fn route_domain(_iface: &str, server: Ipv4Addr, domain: &str) -> Result<(), 
         return Err("this computer's organisation manages them".into());
     }
     let write = || {
-        let rule = Key::create(&rule_path(domain))?;
+        // Ensure the parent key exists as non-volatile so creating a volatile child never makes it volatile.
+        let _parent = Key::create(RULES, 0)?;
+        // Volatile so a rule never outlives a crashed ento across a reboot.
+        let rule = Key::create(&rule_path(domain), REG_OPTION_VOLATILE)?;
         rule.set("Version", REG_DWORD, &2u32.to_le_bytes())?;
         rule.set_text("Name", REG_MULTI_SZ, &format!(".{domain}"))?;
         rule.set_text("GenericDNSServers", REG_SZ, &server.to_string())?;
@@ -110,7 +116,25 @@ pub fn unroute_domain(_iface: &str, domain: &str) {
     reload();
 }
 
-/// Makes Windows' DNS client read its settings again.
+/// Flushes Windows' DNS resolver cache via `dnsapi.dll` (works even when `Dnscache` refuses control codes).
+fn flush_dns_cache() {
+    type FlushFn = unsafe extern "system" fn() -> i32;
+    static FLUSH: OnceLock<Option<FlushFn>> = OnceLock::new();
+    let func = *FLUSH.get_or_init(|| unsafe {
+        let lib = LoadLibraryExW(wide("dnsapi.dll").as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if lib.is_null() {
+            return None;
+        }
+        let f = GetProcAddress(lib, c"DnsFlushResolverCache".as_ptr().cast())?;
+        Some(std::mem::transmute::<_, FlushFn>(f))
+    });
+    if let Some(f) = func {
+        unsafe { f() };
+    }
+}
+
+/// Makes Windows' DNS client read its settings again and drops stale cached entries.
 fn reload() {
     let _ = service::control("Dnscache", SERVICE_CONTROL_PARAMCHANGE);
+    flush_dns_cache();
 }

@@ -21,8 +21,13 @@
             <!-- Without a network it ends again by itself; 'ento service install' starts it after a join. -->
             <ServiceInstall Id="Service" Name="ento" DisplayName="ento network" Type="ownProcess" Start="auto"
                             ErrorControl="normal" Arguments="service run"
-                            Description="Connects this computer to its ento network." />
-            <ServiceControl Id="ServiceControl" Name="ento" Start="install" Stop="both" Remove="uninstall" Wait="no" />
+                            Description="Connects this computer to its ento network.">
+              <ServiceDependency Id="Tcpip" />
+              <ServiceDependency Id="Nsi" />
+              <ServiceDependency Id="Dnscache" />
+            </ServiceInstall>
+            <ServiceControl Id="ServiceStop" Name="ento" Stop="both" Remove="uninstall" Wait="yes" />
+            <ServiceControl Id="ServiceStart" Name="ento" Start="install" Wait="no" />
             <Environment Id="Path" Name="PATH" Action="set" Part="last" Permanent="no" System="yes" Value="[INSTALLDIR]" />
           </Component>
           <Component Id="Texts" Guid="0F4D2C39-7B1E-4A86-B6D3-C2A95E10F748" Win64="yes">

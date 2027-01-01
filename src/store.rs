@@ -74,7 +74,7 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), io::Error> {
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
-    if let Err(e) = fs::rename(&tmp, path) {
+    if let Err(e) = crate::sys::replace_file(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }

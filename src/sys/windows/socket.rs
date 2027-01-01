@@ -84,34 +84,47 @@ static OUTSIDE: Mutex<Option<([u32; 2], Instant)>> = Mutex::new(None);
 
 pub(super) fn set_exit_in_use(on: bool) {
     EXIT_IN_USE.store(on, Ordering::SeqCst);
-    *OUTSIDE.lock().unwrap() = None;
+    *OUTSIDE.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-/// The interfaces, and whether they changed.
+/// The interfaces, and whether they changed. While offline, keeps the last non-zero interface so
+/// sockets stay tied outside the tunnel instead of looping back into it.
 fn outside() -> ([u32; 2], bool) {
-    let mut known = OUTSIDE.lock().unwrap();
+    let mut known = OUTSIDE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((interfaces, at)) = *known
         && at.elapsed() < Duration::from_secs(1)
     {
         return (interfaces, false);
     }
-    let now = [AF_INET, AF_INET6].map(|family| default_interface(family).unwrap_or(0));
+    let prev = known.map(|(before, _)| before).unwrap_or([0, 0]);
+    let now = [
+        default_interface(AF_INET).unwrap_or(prev[0]),
+        default_interface(AF_INET6).unwrap_or(prev[1]),
+    ];
     let changed = known.is_none_or(|(before, _)| before != now);
     *known = Some((now, Instant::now()));
     (now, changed)
 }
 
-/// 0 leaves the choice to the routes again.
+/// Ties a socket to the outside interface(s). Never resets to 0 while an exit is active.
 fn tie(s: SOCKET, interfaces: [u32; 2]) {
     // The IPv4 option wants the number in network byte order, the IPv6 one does not.
-    let _ = set_option(s, IPPROTO_IP, IP_UNICAST_IF, &interfaces[0].to_be());
-    let _ = set_option(s, IPPROTO_IPV6, IPV6_UNICAST_IF, &interfaces[1]);
+    if interfaces[0] != 0 {
+        let _ = set_option(s, IPPROTO_IP, IP_UNICAST_IF, &interfaces[0].to_be());
+    }
+    if interfaces[1] != 0 {
+        let _ = set_option(s, IPPROTO_IPV6, IPV6_UNICAST_IF, &interfaces[1]);
+    }
 }
 
 fn start_outside_tunnel(s: SOCKET) {
     if EXIT_IN_USE.load(Ordering::SeqCst) {
         // Another call may see the change, so this one must not hide it.
-        let interfaces = [AF_INET, AF_INET6].map(|family| default_interface(family).unwrap_or(0));
+        let prev = OUTSIDE.lock().unwrap_or_else(|e| e.into_inner()).map(|(b, _)| b).unwrap_or([0, 0]);
+        let interfaces = [
+            default_interface(AF_INET).unwrap_or(prev[0]),
+            default_interface(AF_INET6).unwrap_or(prev[1]),
+        ];
         tie(s, interfaces);
     }
 }

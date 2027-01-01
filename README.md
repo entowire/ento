@@ -365,7 +365,7 @@ ento status
 ```
 
 - The commands are the same as on Linux, and so are the messages. The state is in `C:\ProgramData\ento`,
-  which only administrators can read, and the service writes to `ento.log` there. Removing ento leaves it.
+  which only administrators can read, and the service writes to `ento.log` there (rotated at 5 MiB to `ento.log.1`). Removing ento leaves it.
 - With `--name-as`, Windows asks ento only about the names of the network. Where an organisation manages
   these rules, ento uses the `hosts` file.
 - The clock must be right to within five minutes, or no traffic passes; ento warns about it.
@@ -375,7 +375,7 @@ ento status
   ```powershell
   New-NetFirewallRule -DisplayName 'ento node' -Direction Inbound -Protocol UDP -LocalPort 7777 -Action Allow
   ```
-- With an exit in use, the local network stays reachable.
+- With an exit in use, the local network stays reachable, and Windows may still send DNS queries to local LAN DNS servers directly.
 - When ento stops, also for an update, Windows closes the open connections through the network.
 - As an exit, or as the way into another network, use a Linux device.
 - Admin and recovery keys are files with a passphrase: security keys and the TPM cannot be used on Windows.

@@ -6,8 +6,12 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
+use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+    LocalFree,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
     SetNamedSecurityInfoW,
@@ -26,7 +30,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-use super::{DEFAULT_DIR, check, check_bool, wide};
+use super::{DEFAULT_DIR, check, check_bool, normalize_path, wide};
+
+pub(super) const MAX_LOG_BYTES: u64 = 5 << 20;
 
 /// Full access for the system, administrators and the owner, and for nobody else.
 const PRIVATE_FILE: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)";
@@ -92,7 +98,7 @@ pub fn create_state_dir(dir: &Path) -> io::Result<()> {
         e if e.kind() != io::ErrorKind::AlreadyExists && !dir.is_dir() => return Err(e),
         _ => {}
     }
-    if dir != Path::new(DEFAULT_DIR) {
+    if normalize_path(dir) != normalize_path(Path::new(DEFAULT_DIR)) {
         return Ok(());
     }
     let owner = owner_of(dir)?;
@@ -168,7 +174,7 @@ pub fn readable_by_others(path: &Path) -> Option<String> {
     };
     others.then(|| {
         format!(
-            "other users can read it; use 'icacls \"{}\" /inheritance:r /grant:r *S-1-3-4:F'",
+            "other users can read it; use 'icacls \"{}\" /inheritance:r /grant:r *S-1-5-18:F *S-1-5-32-544:F *S-1-3-4:F'",
             path.display()
         )
     })
@@ -260,13 +266,33 @@ fn process_token(access: u32) -> io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(token) })
 }
 
+/// Replaces `to` with `from`, retrying briefly if antivirus or a concurrent reader holds a transient lock.
+pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    for attempt in 0..10 {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e)
+                if attempt < 9
+                    && matches!(
+                        e.raw_os_error().map(|c| c as u32),
+                        Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+                    ) =>
+            {
+                std::thread::sleep(Duration::from_millis(10 + attempt * 5));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
 /// Opens the service's log to add to it; only administrators and the system can read it.
 pub(super) fn open_log(path: &Path) -> io::Result<File> {
     if let Some(dir) = path.parent() {
         create_state_dir(dir)?;
     }
-    if std::fs::metadata(path).is_ok_and(|m| m.len() > 5 << 20) {
-        let _ = std::fs::rename(path, path.with_extension("log.1"));
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {
+        let _ = replace_file(path, &path.with_extension("log.1"));
     }
     match create_private(path) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),

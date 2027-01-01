@@ -1,21 +1,23 @@
 //! ento as a Windows service.
 
 use std::io;
-use std::os::windows::io::{AsRawHandle, IntoRawHandle};
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
-    ERROR_FAILED_SERVICE_CONTROLLER_CONNECT, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST,
-    ERROR_SERVICE_EXISTS, ERROR_SERVICE_NOT_ACTIVE, ERROR_SERVICE_SPECIFIC_ERROR,
+    ERROR_FAILED_SERVICE_CONTROLLER_CONNECT, ERROR_SERVICE_ALREADY_RUNNING,
+    ERROR_SERVICE_CANNOT_ACCEPT_CTRL, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_EXISTS,
+    ERROR_SERVICE_NOT_ACTIVE, ERROR_SERVICE_SPECIFIC_ERROR,
 };
 use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
 use windows_sys::Win32::System::Services::*;
+use windows_sys::Win32::System::Threading::{SetEvent, WaitForSingleObject};
 
-use super::{check_bool, files, set_stop, wide};
+use super::{check_bool, files, new_event, normalize_path, set_in_service, set_stop, wide};
 
 const NAME: &str = "ento";
 
@@ -51,6 +53,16 @@ impl Handle {
     fn stop(&self) -> io::Result<()> {
         match self.control(SERVICE_CONTROL_STOP) {
             Err(e) if is(&e, ERROR_SERVICE_NOT_ACTIVE) => return Ok(()),
+            Err(e) if is(&e, ERROR_SERVICE_CANNOT_ACCEPT_CTRL) => {
+                let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
+                check_bool(unsafe { QueryServiceStatus(self.0, &mut status) })?;
+                if status.dwCurrentState == SERVICE_STOPPED {
+                    return Ok(());
+                }
+                if status.dwCurrentState != SERVICE_STOP_PENDING {
+                    return Err(e);
+                }
+            }
             r => r?,
         }
         for _ in 0..100 {
@@ -78,7 +90,11 @@ pub(super) fn control(name: &str, code: u32) -> io::Result<()> {
 /// its program would have them too.
 fn program() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let safe = std::env::var_os("ProgramFiles").is_some_and(|dir| exe.starts_with(dir));
+    let norm_exe = normalize_path(&exe);
+    let safe = std::env::var_os("ProgramFiles").is_some_and(|dir| {
+        let norm_dir = normalize_path(Path::new(&dir));
+        norm_exe.starts_with(&format!("{norm_dir}\\"))
+    });
     if !safe {
         return Err(format!(
             "{} is not in 'Program Files', where only administrators can change it; use ento's installer",
@@ -96,12 +112,14 @@ pub fn install_service() -> Result<(), String> {
         _ => format!("service: {e}"),
     };
     let manager = Handle::manager(SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE).map_err(failed)?;
+    let display = wide("ento network");
     let command = wide(format!("\"{}\" service run", exe.display()));
+    let dependencies = wide("Tcpip\0Nsi\0Dnscache\0");
     let made = Handle::new(unsafe {
         CreateServiceW(
             manager.0,
             wide(NAME).as_ptr(),
-            wide("ento network").as_ptr(),
+            display.as_ptr(),
             SERVICE_ALL_ACCESS,
             SERVICE_WIN32_OWN_PROCESS,
             SERVICE_AUTO_START,
@@ -109,16 +127,34 @@ pub fn install_service() -> Result<(), String> {
             command.as_ptr(),
             null(),
             null_mut(),
-            null(),
+            dependencies.as_ptr(),
             null(),
             null(),
         )
     });
     let service = match made {
-        Err(e) if is(&e, ERROR_SERVICE_EXISTS) => Handle::service(NAME, SERVICE_ALL_ACCESS),
-        s => s,
-    }
-    .map_err(failed)?;
+        Err(e) if is(&e, ERROR_SERVICE_EXISTS) => {
+            let s = Handle::service(NAME, SERVICE_ALL_ACCESS).map_err(failed)?;
+            check_bool(unsafe {
+                ChangeServiceConfigW(
+                    s.0,
+                    SERVICE_WIN32_OWN_PROCESS,
+                    SERVICE_AUTO_START,
+                    SERVICE_ERROR_NORMAL,
+                    command.as_ptr(),
+                    null(),
+                    null_mut(),
+                    dependencies.as_ptr(),
+                    null(),
+                    null(),
+                    display.as_ptr(),
+                )
+            })
+            .map_err(failed)?;
+            s
+        }
+        s => s.map_err(failed)?,
+    };
     describe(&service);
     service.stop().map_err(failed)?;
     match check_bool(unsafe { StartServiceW(service.0, 0, null()) }) {
@@ -197,15 +233,51 @@ unsafe extern "system" fn on_control(
     0
 }
 
-fn write_output_to(log: &Path) {
-    // Without a log it still works.
-    if let Ok(file) = files::open_log(log) {
-        let h = file.as_raw_handle();
-        unsafe {
-            SetStdHandle(STD_OUTPUT_HANDLE, h);
-            SetStdHandle(STD_ERROR_HANDLE, h);
+fn set_std_handles(file: &std::fs::File) {
+    let h = file.as_raw_handle();
+    unsafe {
+        SetStdHandle(STD_OUTPUT_HANDLE, h);
+        SetStdHandle(STD_ERROR_HANDLE, h);
+    }
+}
+
+/// Redirects stdout and stderr to `log` and rotates it while the service runs.
+struct LogRedirect {
+    done: Arc<OwnedHandle>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl LogRedirect {
+    fn start(log: PathBuf) -> Option<Self> {
+        let mut current = files::open_log(&log).ok()?;
+        set_std_handles(&current);
+        let done = Arc::new(new_event().ok()?);
+        let stop = done.clone();
+        let thread = std::thread::spawn(move || {
+            while unsafe { WaitForSingleObject(stop.as_raw_handle(), 60_000) } != 0 {
+                if std::fs::metadata(&log).is_ok_and(|m| m.len() > files::MAX_LOG_BYTES)
+                    && let Ok(next) = files::open_log(&log)
+                {
+                    set_std_handles(&next);
+                    let old = std::mem::replace(&mut current, next);
+                    // Wait briefly so any in-flight write to the old handle finishes before closing it.
+                    unsafe { WaitForSingleObject(stop.as_raw_handle(), 1_000) };
+                    drop(old);
+                }
+            }
+            // Keep `current` alive until the process ends, so late prints never hit a closed handle.
+            std::mem::forget(current);
+        });
+        Some(Self { done, thread: Some(thread) })
+    }
+}
+
+impl Drop for LogRedirect {
+    fn drop(&mut self) {
+        unsafe { SetEvent(self.done.as_raw_handle()) };
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
         }
-        let _ = file.into_raw_handle(); // stays open until the end
     }
 }
 
@@ -217,10 +289,8 @@ unsafe extern "system" fn service_main(_: u32, _: *mut windows_sys::core::PWSTR)
         describe(&service);
     }
     let work = WORK.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let _log = work.as_ref().and_then(|(log, _)| LogRedirect::start(log.clone()));
     report(SERVICE_RUNNING, false);
-    if let Some((log, _)) = &work {
-        write_output_to(log);
-    }
     let failed = match work.map(|(_, work)| work()) {
         Some(Err(e)) => {
             eprintln!("ento: {e}");
@@ -228,11 +298,14 @@ unsafe extern "system" fn service_main(_: u32, _: *mut windows_sys::core::PWSTR)
         }
         _ => false,
     };
+    drop(_log);
     report(SERVICE_STOPPED, failed);
 }
 
 /// Runs `work` as the service, with its output in the file `log`. Only Windows' service manager can start it.
 pub fn run_service(log: &Path, work: Work) -> Result<(), String> {
+    set_in_service(true);
+    set_stop(false);
     *WORK.lock().unwrap_or_else(|e| e.into_inner()) = Some((log.to_path_buf(), work));
     let mut name = wide(NAME);
     let table = [

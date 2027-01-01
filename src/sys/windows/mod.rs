@@ -17,8 +17,8 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
 };
 use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows_sys::Win32::Networking::WinSock::{
-    AF_INET, AF_UNSPEC, FD_ACCEPT, FD_CLOSE, FD_CONNECT, FD_READ, FD_WRITE, SOCKADDR_INET, SOCKET,
-    WSAEventSelect,
+    AF_INET, AF_INET6, AF_UNSPEC, FD_ACCEPT, FD_CLOSE, FD_CONNECT, FD_READ, FD_WRITE, SOCKADDR_INET,
+    SOCKET, WSAEventSelect,
 };
 use windows_sys::Win32::System::Console::{
     CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_SHUTDOWN_EVENT, SetConsoleCtrlHandler,
@@ -90,6 +90,18 @@ pub(super) fn from_wide(text: &[u16]) -> String {
     String::from_utf16_lossy(&text[..end])
 }
 
+/// Normalizes a Windows path for case-insensitive comparison.
+pub(super) fn normalize_path(path: &std::path::Path) -> String {
+    let mut s = path.to_string_lossy().replace('/', "\\");
+    if let Some(stripped) = s.strip_prefix(r"\\?\") {
+        s = stripped.to_string();
+    }
+    while s.len() > 3 && s.ends_with('\\') {
+        s.pop();
+    }
+    s.to_lowercase()
+}
+
 /// The result of a function that returns an error number.
 pub(super) fn check(error: u32) -> io::Result<()> {
     match error {
@@ -103,7 +115,7 @@ pub(super) fn check_bool(result: i32) -> io::Result<()> {
     if result == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
-fn new_event() -> io::Result<OwnedHandle> {
+pub(super) fn new_event() -> io::Result<OwnedHandle> {
     let event = unsafe { CreateEventW(null(), TRUE, 0, null()) };
     if event.is_null() {
         return Err(io::Error::last_os_error());
@@ -213,6 +225,11 @@ impl WakeUp {
 }
 
 static STOP: AtomicBool = AtomicBool::new(false);
+static IN_SERVICE: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn set_in_service(in_service: bool) {
+    IN_SERVICE.store(in_service, Ordering::SeqCst);
+}
 
 /// Signaled while ento shall stop; every `wait` includes it.
 fn stop_event() -> HANDLE {
@@ -235,6 +252,9 @@ unsafe extern "system" fn on_console_event(event: u32) -> i32 {
 
 /// From now on Ctrl-C and closing the window only end the current `wait` and make `stop_requested` true.
 pub fn catch_stop_signals() {
+    if IN_SERVICE.load(Ordering::SeqCst) {
+        return;
+    }
     set_stop(false);
     unsafe { SetConsoleCtrlHandler(Some(on_console_event), TRUE) };
 }
@@ -301,7 +321,10 @@ pub fn interface_addresses() -> Vec<InterfaceAddress> {
         }
         let interface = String::from_utf16_lossy(&name);
         // `adapter.Mtu` is what the link can do, not what is set for IP.
-        let mtu = tunnel::interface(adapter.Luid, AF_INET).ok().map(|row| row.NlMtu);
+        let mtu = tunnel::interface(adapter.Luid, AF_INET)
+            .or_else(|_| tunnel::interface(adapter.Luid, AF_INET6))
+            .ok()
+            .map(|row| row.NlMtu);
         let mut address = adapter.FirstUnicastAddress.cast_const();
         while let Some(a) = unsafe { address.as_ref() } {
             address = a.Next;
