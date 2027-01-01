@@ -406,6 +406,6 @@ the system is in `src/sys/`, once for Linux and Android and once for Windows.
 ## 15. License
 Copyright 2026 Marius David.
 
-- **Implementation:** GNU General Public License, version 3 or later (`GPL-3.0-or-later`). See `LICENSE`; `NOTICES` has the licenses of the software it contains. An additional permission allows combining it with the Wintun driver on Windows: see `packaging/windows/WINTUN-PERMISSION.txt`. The driver itself is under WireGuard LLC's own license, which the installer includes.
+- **Implementation:** GNU General Public License, version 3 or later (`GPL-3.0-or-later`). See `LICENSE`; `NOTICES` has the licenses and source locations of the third-party software it contains (including `musl` for the static Linux binaries and `mingw-w64` for Windows). Every release ships `LICENSE` and `NOTICES` alongside the binaries; packages install them in `/usr/share/doc/ento/` and `install.sh` puts them in `/usr/local/share/doc/ento/` on other distributions. An additional permission allows combining `ento` with the Wintun driver on Windows: see `packaging/windows/WINTUN-PERMISSION.txt` (contributions to `ento` are licensed under `GPL-3.0-or-later` with this permission). The driver itself is under WireGuard LLC's own license, which the installer includes.
 - **Protocol (`protocol/protocol.md`):** Creative Commons Attribution 4.0 International (`CC BY 4.0`).
 - **Test vectors and formal model:** `CC0 1.0` (public domain).

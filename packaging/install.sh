@@ -82,6 +82,12 @@ main() {
         curl -fsSL -o "$tmp/$f" "$base/$version/$f"
         set -- "$@" "$tmp/$f"
     done
+    if [ "$kind" = binary ]; then
+        for f in LICENSE NOTICES; do
+            curl -fsSL -o "$tmp/$f" "$base/$version/$f"
+            set -- "$@" "$tmp/$f"
+        done
+    fi
     "$check" release verify --version "$version" "$tmp/ento.release" "$@" ||
         die "the release's signature is not valid; nothing was installed"
 
@@ -93,6 +99,8 @@ main() {
             $as_root install -m 0755 "$tmp/$file" "$to.new"
             $as_root mv -f "$to.new" "$to"
             echo "$version" | $as_root tee "$to.version" >/dev/null
+            $as_root mkdir -p /usr/local/share/doc/ento
+            $as_root install -m 0644 "$tmp/LICENSE" "$tmp/NOTICES" /usr/local/share/doc/ento/
             ;;
     esac
     # One that is there stays as it is: it may have been changed or turned off.

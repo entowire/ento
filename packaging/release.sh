@@ -32,6 +32,7 @@ done
 packaging/repo-files.sh "$out"
 packaging/windows/build.sh "$out/ento-$v-windows-amd64.msi" >/dev/null
 android/build.sh "$out/ento-$v.apk" >/dev/null
+cp LICENSE NOTICES "$out/"
 git archive --format=tar.gz --prefix="ento-$v/" -o "$out/ento-$v-source.tar.gz" HEAD
 files=("$out"/*)
 "$out/ento-linux-amd64" release make --version "$v" --out "$tmp/release" "${files[@]}"

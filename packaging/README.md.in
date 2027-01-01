@@ -57,4 +57,5 @@ packaged units in `/usr/lib/systemd/system/`. Remove the manual copies and run
 ## License
 
 Copyright 2026 Marius David. Licensed under the GNU General Public License,
-version 3 or later (`GPL-3.0-or-later`). See `/usr/share/doc/@NAME@/LICENSE`.
+version 3 or later (`GPL-3.0-or-later`). See `/usr/share/doc/@NAME@/LICENSE`
+and `/usr/share/doc/@NAME@/NOTICES`.
